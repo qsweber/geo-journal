@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscognito"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awslambda"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsses"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
@@ -16,7 +17,9 @@ type CognitoResources struct {
 // createCognitoResources relocates the Cognito user pool + client that were originally created
 // by the geo-journal-web frontend's Pulumi stack. They're named after the frontend's domain
 // (not this backend's), since that's what they were created as and must match for `cdk import`.
-func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdentity awsses.CfnEmailIdentity) *CognitoResources {
+//
+// The post-confirmation trigger creates each new user's USER record in the records table.
+func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdentity awsses.CfnEmailIdentity, postConfirmationFunction awslambda.CfnFunction) *CognitoResources {
 	domain := cfg.FrontendDomainName
 
 	sesSourceArn := awscdk.Stack_Of(scope).FormatArn(&awscdk.ArnComponents{
@@ -41,6 +44,9 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 			EmailSendingAccount: jsii.String("DEVELOPER"),
 			From:                jsii.String("\"" + domain + "\" <no-reply@" + domain + ">"),
 			SourceArn:           sesSourceArn,
+		},
+		LambdaConfig: &awscognito.CfnUserPool_LambdaConfigProperty{
+			PostConfirmation: postConfirmationFunction.AttrArn(),
 		},
 		MfaConfiguration: jsii.String("OFF"),
 		Policies: &awscognito.CfnUserPool_PoliciesProperty{
@@ -71,6 +77,13 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 	})
 	userPool.AddDependency(sesIdentity)
 	userPool.ApplyRemovalPolicy(awscdk.RemovalPolicy_RETAIN, nil)
+
+	awslambda.NewCfnPermission(scope, jsii.String("PostConfirmationPermission"), &awslambda.CfnPermissionProps{
+		Action:       jsii.String("lambda:InvokeFunction"),
+		FunctionName: postConfirmationFunction.Ref(),
+		Principal:    jsii.String("cognito-idp.amazonaws.com"),
+		SourceArn:    userPool.AttrArn(),
+	})
 
 	userPoolClient := awscognito.NewCfnUserPoolClient(scope, jsii.String("UserPoolClient"), &awscognito.CfnUserPoolClientProps{
 		UserPoolId:            userPool.Ref(),

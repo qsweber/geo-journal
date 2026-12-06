@@ -1,0 +1,211 @@
+package repositories
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+)
+
+const PhotoSortKeyPrefix = "PHOTO#"
+
+type PhotoStatus string
+
+const (
+	// PhotoStatusPending marks a photo whose upload URL has been handed out but whose object
+	// hasn't landed in S3 yet. Pending photos carry a TTL, so abandoned uploads expire.
+	PhotoStatusPending PhotoStatus = "PENDING"
+	// PhotoStatusReady marks a photo whose object is in S3. Only ready photos are listed.
+	PhotoStatusReady PhotoStatus = "READY"
+)
+
+// Photo is the source of truth for a photo: all of its metadata lives here, and S3 only holds
+// the bytes, at S3Key.
+type Photo struct {
+	PK        string      `dynamodbav:"pk"`
+	SK        string      `dynamodbav:"sk"`
+	ID        string      `dynamodbav:"id"`
+	UserID    string      `dynamodbav:"user_id"`
+	Name      string      `dynamodbav:"name"`
+	Latitude  string      `dynamodbav:"latitude"`
+	Longitude string      `dynamodbav:"longitude"`
+	TakenAt   int64       `dynamodbav:"taken_at"`
+	S3Key     string      `dynamodbav:"s3_key"`
+	Status    PhotoStatus `dynamodbav:"status"`
+	CreatedAt int64       `dynamodbav:"created_at"`
+	TTL       int64       `dynamodbav:"ttl,omitempty"`
+}
+
+func PhotoSortKey(photoID string) string {
+	return PhotoSortKeyPrefix + photoID
+}
+
+// PhotoS3Key is where a photo's bytes live: <userID>/<photoID>.
+func PhotoS3Key(userID, photoID string) string {
+	return userID + "/" + photoID
+}
+
+// ParsePhotoS3Key splits an S3 key made by PhotoS3Key back into its user and photo ids.
+func ParsePhotoS3Key(key string) (userID, photoID string, ok bool) {
+	userID, photoID, ok = strings.Cut(key, "/")
+	if !ok || userID == "" || photoID == "" || strings.Contains(photoID, "/") {
+		return "", "", false
+	}
+	return userID, photoID, true
+}
+
+type NewPhoto struct {
+	UserID    string
+	ID        string
+	Name      string
+	Latitude  string
+	Longitude string
+	TakenAt   time.Time
+}
+
+type PhotosRepository interface {
+	// CreatePendingPhoto writes the photo's metadata with status PENDING, expiring at expiresAt
+	// unless MarkPhotoReady is called first.
+	CreatePendingPhoto(ctx context.Context, photo NewPhoto, expiresAt time.Time) (*Photo, error)
+	// MarkPhotoReady sets the photo's status to READY and clears its TTL. It returns false if
+	// the photo doesn't exist (it expired or was deleted before its upload landed).
+	MarkPhotoReady(ctx context.Context, userID, photoID string) (bool, error)
+	// ListReadyPhotos returns the user's READY photos.
+	ListReadyPhotos(ctx context.Context, userID string) ([]Photo, error)
+	// DeletePhoto deletes the photo's record, and returns false if it doesn't exist. The S3
+	// object is deleted asynchronously by the stream Lambda.
+	DeletePhoto(ctx context.Context, userID, photoID string) (bool, error)
+}
+
+type PhotosRepositoryImpl struct {
+	tableName string
+	client    DynamoDBAPI
+	now       func() time.Time
+}
+
+func NewPhotosRepository(tableName string, client DynamoDBAPI) PhotosRepository {
+	return &PhotosRepositoryImpl{
+		tableName: tableName,
+		client:    client,
+		now:       time.Now,
+	}
+}
+
+func photoKey(userID, photoID string) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		PartitionKeyAttribute: &types.AttributeValueMemberS{Value: UserPartitionKey(userID)},
+		SortKeyAttribute:      &types.AttributeValueMemberS{Value: PhotoSortKey(photoID)},
+	}
+}
+
+func (r *PhotosRepositoryImpl) CreatePendingPhoto(ctx context.Context, newPhoto NewPhoto, expiresAt time.Time) (*Photo, error) {
+	photo := Photo{
+		PK:        UserPartitionKey(newPhoto.UserID),
+		SK:        PhotoSortKey(newPhoto.ID),
+		ID:        newPhoto.ID,
+		UserID:    newPhoto.UserID,
+		Name:      newPhoto.Name,
+		Latitude:  newPhoto.Latitude,
+		Longitude: newPhoto.Longitude,
+		TakenAt:   newPhoto.TakenAt.Unix(),
+		S3Key:     PhotoS3Key(newPhoto.UserID, newPhoto.ID),
+		Status:    PhotoStatusPending,
+		CreatedAt: r.now().UnixMilli(),
+		TTL:       expiresAt.Unix(),
+	}
+
+	av, err := attributevalue.MarshalMap(photo)
+	if err != nil {
+		return nil, err
+	}
+
+	// Photo ids are fresh UUIDs, so the condition only guards against overwriting a photo.
+	_, err = r.client.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName:           aws.String(r.tableName),
+		Item:                av,
+		ConditionExpression: aws.String("attribute_not_exists(" + PartitionKeyAttribute + ")"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &photo, nil
+}
+
+func (r *PhotosRepositoryImpl) MarkPhotoReady(ctx context.Context, userID, photoID string) (bool, error) {
+	_, err := r.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                aws.String(r.tableName),
+		Key:                      photoKey(userID, photoID),
+		ConditionExpression:      aws.String("attribute_exists(" + PartitionKeyAttribute + ")"),
+		UpdateExpression:         aws.String("SET #status = :ready REMOVE #ttl"),
+		ExpressionAttributeNames: map[string]string{"#status": "status", "#ttl": TTLAttribute},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":ready": &types.AttributeValueMemberS{Value: string(PhotoStatusReady)},
+		},
+	})
+	var conditionFailed *types.ConditionalCheckFailedException
+	if errors.As(err, &conditionFailed) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *PhotosRepositoryImpl) ListReadyPhotos(ctx context.Context, userID string) ([]Photo, error) {
+	photos := []Photo{}
+	var startKey map[string]types.AttributeValue
+	for {
+		out, err := r.client.Query(ctx, &dynamodb.QueryInput{
+			TableName:              aws.String(r.tableName),
+			KeyConditionExpression: aws.String("#pk = :pk AND begins_with(#sk, :photo)"),
+			FilterExpression:       aws.String("#status = :ready"),
+			ExpressionAttributeNames: map[string]string{
+				"#pk":     PartitionKeyAttribute,
+				"#sk":     SortKeyAttribute,
+				"#status": "status",
+			},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":pk":    &types.AttributeValueMemberS{Value: UserPartitionKey(userID)},
+				":photo": &types.AttributeValueMemberS{Value: PhotoSortKeyPrefix},
+				":ready": &types.AttributeValueMemberS{Value: string(PhotoStatusReady)},
+			},
+			ExclusiveStartKey: startKey,
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		var page []Photo
+		if err := attributevalue.UnmarshalListOfMaps(out.Items, &page); err != nil {
+			return nil, err
+		}
+		photos = append(photos, page...)
+
+		if len(out.LastEvaluatedKey) == 0 {
+			return photos, nil
+		}
+		startKey = out.LastEvaluatedKey
+	}
+}
+
+func (r *PhotosRepositoryImpl) DeletePhoto(ctx context.Context, userID, photoID string) (bool, error) {
+	_, err := r.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName:           aws.String(r.tableName),
+		Key:                 photoKey(userID, photoID),
+		ConditionExpression: aws.String("attribute_exists(" + PartitionKeyAttribute + ")"),
+	})
+	var conditionFailed *types.ConditionalCheckFailedException
+	if errors.As(err, &conditionFailed) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}

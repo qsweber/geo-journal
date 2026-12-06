@@ -2,34 +2,51 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
 	"net/http"
+	"os"
 
 	"github.com/qsweber/geo-journal/internal/auth"
-	"github.com/qsweber/geo-journal/internal/rpc"
 	"github.com/qsweber/geo-journal/internal/server"
 )
 
-type mockVerifier struct{}
+// localVerifier accepts any bearer token and treats the caller as LOCAL_USER_ID (default
+// "local-user"), so the API can be exercised without signing in to Cognito.
+type localVerifier struct{ userID string }
 
-func (m mockVerifier) VerifyToken(ctx context.Context, tokenString string) (*auth.Claims, error) {
-	return &auth.Claims{}, nil
+func (v localVerifier) VerifyToken(context.Context, string) (*auth.Claims, error) {
+	claims := &auth.Claims{}
+	claims.Subject = v.userID
+	return claims, nil
 }
 
 func main() {
-	srv := server.New()
-	tokenVerifier := mockVerifier{}
+	serviceCtx, err := server.NewServiceContext(context.Background())
+	if err != nil {
+		log.Fatalf("Failed to initialize service context: %v", err)
+	}
 
-	genericHandler := func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
+	userID := os.Getenv("LOCAL_USER_ID")
+	if userID == "" {
+		userID = "local-user"
+	}
+	serviceCtx.CognitoVerifier = localVerifier{userID: userID}
+	srv := server.New(serviceCtx)
 
-		headers := make(map[string]string)
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "failed to read body", http.StatusBadRequest)
+			return
+		}
+
+		headers := make(map[string]string, len(r.Header))
 		for k, v := range r.Header {
 			if len(v) > 0 {
 				headers[k] = v[0]
 			}
 		}
-
 		queryParams := make(map[string]string)
 		for k, v := range r.URL.Query() {
 			if len(v) > 0 {
@@ -37,38 +54,21 @@ func main() {
 			}
 		}
 
-		form := make(map[string]string)
-		for k, v := range r.PostForm {
-			if len(v) > 0 {
-				form[k] = v[0]
-			}
-		}
-
-		result := rpc.Handler(
-			r.Context(),
-			rpc.Request{
-				Method:      r.Method,
-				Path:        r.URL.Path,
-				Headers:     headers,
-				QueryParams: queryParams,
-				Form:        form,
-			},
-			srv,
-			tokenVerifier,
-		)
-		for key, value := range result.Headers {
+		resp := srv.Handle(r.Context(), server.Request{
+			Method:      r.Method,
+			Path:        r.URL.Path,
+			Headers:     headers,
+			QueryParams: queryParams,
+			Body:        string(body),
+		})
+		for key, value := range resp.Headers {
 			w.Header().Set(key, value)
 		}
-		w.WriteHeader(result.StatusCode)
-		if _, err := w.Write([]byte(result.Body)); err != nil {
-			return
-		}
-	}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write([]byte(resp.Body))
+	})
 
-	http.HandleFunc("/api/v0/status", genericHandler)
-	http.HandleFunc("/api/v0/images", genericHandler)
-	http.HandleFunc("/api/v0/presign", genericHandler)
-
+	log.Printf("listening on :8080 as user %q", userID)
 	if err := http.ListenAndServe(":8080", nil); err != nil {
 		log.Fatalf("api server failed: %v", err)
 	}

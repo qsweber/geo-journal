@@ -42,13 +42,15 @@ func createAPIGatewayResources(
 	projectStackName string,
 	cfg EnvConfig,
 	role awsiam.CfnRole,
+	dynamoResources *DynamoDBResources,
 	cognitoResources *CognitoResources,
 ) *APIGatewayResources {
 	envVars := map[string]*string{
-		"GEO_JOURNAL_UPLOAD_BUCKET": jsii.String(cfg.UploadBucketName),
-		"COGNITO_REGION":            jsii.String(cfg.Region),
-		"COGNITO_USER_POOL_ID":      cognitoResources.UserPool.AttrUserPoolId(),
-		"COGNITO_CLIENT_ID":         cognitoResources.UserPoolClient.AttrClientId(),
+		"RECORDS_TABLE":        dynamoResources.RecordsTable.Ref(),
+		"UPLOAD_BUCKET":        jsii.String(cfg.UploadBucketName),
+		"COGNITO_REGION":       jsii.String(cfg.Region),
+		"COGNITO_USER_POOL_ID": cognitoResources.UserPool.AttrUserPoolId(),
+		"COGNITO_CLIENT_ID":    cognitoResources.UserPoolClient.AttrClientId(),
 	}
 
 	asset := awss3assets.NewAsset(scope, jsii.String("FunctionAsset"), &awss3assets.AssetProps{
@@ -56,10 +58,11 @@ func createAPIGatewayResources(
 	})
 
 	function := awslambda.NewCfnFunction(scope, jsii.String("Function"), &awslambda.CfnFunctionProps{
-		FunctionName: jsii.String(cfg.LambdaName),
-		Handler:      jsii.String("bootstrap"),
-		Role:         role.AttrArn(),
-		Runtime:      jsii.String("provided.al2"),
+		FunctionName:  jsii.String(cfg.LambdaName),
+		Handler:       jsii.String("bootstrap"),
+		Role:          role.AttrArn(),
+		LoggingConfig: functionLogging(scope, "FunctionLogs", projectStackName, "apigateway-function"),
+		Runtime:       jsii.String("provided.al2"),
 		Code: &awslambda.CfnFunction_CodeProperty{
 			S3Bucket: asset.S3BucketName(),
 			S3Key:    asset.S3ObjectKey(),

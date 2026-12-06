@@ -13,20 +13,31 @@ func NewGeoJournalStack(scope constructs.Construct, id string, cfg EnvConfig, pr
 
 	projectStackName := "geo-journal-" + cfg.Env
 
-	s3Resources := createUploadBucketResources(stack, projectStackName, cfg)
+	dynamoResources := createDynamoDBResources(stack, projectStackName)
 
-	role := createBaseRole(stack, projectStackName, cfg, s3Resources.S3PolicyDocument)
+	role := createBaseRole(stack, projectStackName, cfg, dynamoResources.RecordsTable)
+
+	createDynamoDBStreamResources(stack, projectStackName, cfg, dynamoResources.RecordsTable)
+
+	s3UploadResources := createS3UploadResources(stack, projectStackName, cfg, role, dynamoResources.RecordsTable)
+
+	s3Resources := createUploadBucketResources(stack, cfg, s3UploadResources)
+
+	postConfirmationFunction := createPostConfirmationFunction(stack, projectStackName, role, dynamoResources.RecordsTable)
 
 	sesResources := createSESResources(stack, cfg)
 
-	cognitoResources := createCognitoResources(stack, cfg, sesResources.EmailIdentity)
+	cognitoResources := createCognitoResources(stack, cfg, sesResources.EmailIdentity, postConfirmationFunction)
 
-	apigatewayResources := createAPIGatewayResources(stack, projectStackName, cfg, role, cognitoResources)
+	apigatewayResources := createAPIGatewayResources(stack, projectStackName, cfg, role, dynamoResources, cognitoResources)
 
 	createCustomDomainResources(stack, cfg, apigatewayResources.Gateway, cfg.Env)
 
 	awscdk.NewCfnOutput(stack, jsii.String("LambdaName"), &awscdk.CfnOutputProps{
 		Value: apigatewayResources.Function.FunctionName(),
+	})
+	awscdk.NewCfnOutput(stack, jsii.String("RecordsTableName"), &awscdk.CfnOutputProps{
+		Value: dynamoResources.RecordsTable.Ref(),
 	})
 	awscdk.NewCfnOutput(stack, jsii.String("UploadBucketOutput"), &awscdk.CfnOutputProps{
 		Value: s3Resources.UploadBucket.Ref(),

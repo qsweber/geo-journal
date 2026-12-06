@@ -42,13 +42,18 @@ jobs:
           fi
       - name: Run go vet
         run: go vet ./...
-      - run: make build-lambda
+      - name: Run tests
+        run: make test
+      - run: make build-lambdas
       - run: go version
       - uses: actions/upload-artifact@v4.6.2
         with:
           name: build
           path: |
             ./handler.zip
+            ./stream.zip
+            ./postconfirmation.zip
+            ./s3upload.zip
 
   cdk-checks:
     runs-on: ubuntu-latest

@@ -1,4 +1,4 @@
-handler.zip
+*.zip
 bootstrap
 
 cdk/node_modules/

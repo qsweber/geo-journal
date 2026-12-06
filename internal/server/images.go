@@ -1,8 +1,16 @@
 package server
 
-import "strconv"
+import (
+	"context"
+	"sort"
+	"strconv"
+	"time"
+)
 
-type ImageOutput struct {
+// downloadURLExpiry is how long the presigned image URLs returned by ListImages stay valid.
+const downloadURLExpiry = time.Hour
+
+type imageOutput struct {
 	ID           string `json:"id"`
 	Latitude     string `json:"latitude"`
 	Longitude    string `json:"longitude"`
@@ -11,30 +19,39 @@ type ImageOutput struct {
 	PresignedURL string `json:"presigned_url"`
 }
 
-type ImagesOutput struct {
-	Images []ImageOutput `json:"images"`
+type imagesOutput struct {
+	Images []imageOutput `json:"images"`
 }
 
-func (s *ServerImpl) Images(userID string) (ImagesOutput, error) {
-	if s.initErr != nil {
-		return ImagesOutput{}, s.initErr
-	}
-	images, err := s.s3.GetImages(userID)
+// ListImages returns the caller's uploaded images, newest first. The metadata comes from
+// DynamoDB; S3 is only touched to sign each image's download URL (no request is made to it).
+func (s *ServerImpl) ListImages(ctx context.Context, req Request) Response {
+	claims, err := s.authenticateRequest(ctx, req)
 	if err != nil {
-		return ImagesOutput{}, err
+		return errorResponse(401, err)
 	}
 
-	output := make([]ImageOutput, 0, len(images))
-	for _, image := range images {
-		output = append(output, ImageOutput{
-			ID:           image.ID,
-			Latitude:     image.Metadata.Latitude,
-			Longitude:    image.Metadata.Longitude,
-			TakenAt:      strconv.FormatInt(image.Metadata.TakenAt.Unix(), 10),
-			Name:         image.Metadata.Name,
-			PresignedURL: image.PresignedURL,
+	photos, err := s.serviceContext.Repositories.Photos.ListReadyPhotos(ctx, claims.Subject)
+	if err != nil {
+		return errorResponse(500, err)
+	}
+	sort.SliceStable(photos, func(i, j int) bool { return photos[i].TakenAt > photos[j].TakenAt })
+
+	output := imagesOutput{Images: make([]imageOutput, 0, len(photos))}
+	for _, photo := range photos {
+		url, err := s.serviceContext.PhotoStorage.PresignDownload(ctx, photo.S3Key, downloadURLExpiry)
+		if err != nil {
+			return errorResponse(500, err)
+		}
+		output.Images = append(output.Images, imageOutput{
+			ID:           photo.ID,
+			Latitude:     photo.Latitude,
+			Longitude:    photo.Longitude,
+			TakenAt:      strconv.FormatInt(photo.TakenAt, 10),
+			Name:         photo.Name,
+			PresignedURL: url,
 		})
 	}
 
-	return ImagesOutput{Images: output}, nil
+	return jsonResponse(200, output)
 }
