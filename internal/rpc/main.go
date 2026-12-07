@@ -52,18 +52,18 @@ func authenticateRequest(ctx context.Context, req Request, tokenVerifier TokenVe
 	return claims, nil
 }
 
-func corsHeaders() map[string]string {
+// Browsers reach the API only through the front end's own origin (geo-journal-web's CloudFront
+// distribution proxies /api/* here), so responses carry no CORS headers.
+func jsonHeaders() map[string]string {
 	return map[string]string{
-		"Access-Control-Allow-Origin": "*",
-		"Content-Type":                "application/json",
-		"Cache-Control":               "no-store",
+		"Content-Type":  "application/json",
+		"Cache-Control": "no-store",
 	}
 }
 
 func noContentHeaders() map[string]string {
 	return map[string]string{
-		"Access-Control-Allow-Origin": "*",
-		"Cache-Control":               "no-store",
+		"Cache-Control": "no-store",
 	}
 }
 
@@ -72,7 +72,7 @@ func jsonResponse(statusCode int, payload any) Response {
 	if err != nil {
 		return errorResponse(500, err)
 	}
-	return Response{StatusCode: statusCode, Body: string(body), Headers: corsHeaders()}
+	return Response{StatusCode: statusCode, Body: string(body), Headers: jsonHeaders()}
 }
 
 func noContentResponse(statusCode int) Response {
@@ -82,7 +82,7 @@ func noContentResponse(statusCode int) Response {
 func errorResponse(statusCode int, err error) Response {
 	log.Printf("error %d: %v", statusCode, err)
 	body, _ := json.Marshal(map[string]string{"error": err.Error()})
-	return Response{StatusCode: statusCode, Body: string(body), Headers: corsHeaders()}
+	return Response{StatusCode: statusCode, Body: string(body), Headers: jsonHeaders()}
 }
 
 func Handler(ctx context.Context, req Request, srv server.Server, tokenVerifier TokenVerifier) Response {
@@ -90,7 +90,7 @@ func Handler(ctx context.Context, req Request, srv server.Server, tokenVerifier 
 	log.Printf("%s %s", method, req.Path)
 
 	switch req.Path {
-	case "/api/v0/status":
+	case "/v1/ping":
 		if method != "GET" {
 			return errorResponse(405, errors.New("method not allowed"))
 		}
@@ -101,7 +101,7 @@ func Handler(ctx context.Context, req Request, srv server.Server, tokenVerifier 
 		}
 
 		return jsonResponse(200, result)
-	case "/api/v0/images":
+	case "/v1/images":
 		if method != "GET" {
 			return errorResponse(405, errors.New("method not allowed"))
 		}
@@ -117,7 +117,7 @@ func Handler(ctx context.Context, req Request, srv server.Server, tokenVerifier 
 		}
 
 		return jsonResponse(200, output)
-	case "/api/v0/presign":
+	case "/v1/presign":
 		if method != "POST" {
 			return errorResponse(405, errors.New("method not allowed"))
 		}
@@ -145,9 +145,9 @@ func Handler(ctx context.Context, req Request, srv server.Server, tokenVerifier 
 		return jsonResponse(200, output)
 
 	default:
-		// Handle DELETE /api/v0/images/{imageID}
-		if method == "DELETE" && strings.HasPrefix(req.Path, "/api/v0/images/") {
-			imagePath := strings.TrimPrefix(req.Path, "/api/v0/images/")
+		// Handle DELETE /v1/images/{imageID}
+		if method == "DELETE" && strings.HasPrefix(req.Path, "/v1/images/") {
+			imagePath := strings.TrimPrefix(req.Path, "/v1/images/")
 			if imagePath == "" {
 				return errorResponse(400, server.ErrImageIDRequired)
 			}

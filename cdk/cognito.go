@@ -64,9 +64,10 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 			EmailSubject:       jsii.String("Verify your email with " + domain),
 		},
 		// Lets users register and sign in with a passkey as an alternative to a
-		// password, on top of the existing PASSWORD first factor above.
+		// password, on top of the existing PASSWORD first factor above. The relying party is
+		// the site's own hostname, since that's the origin passkeys are created on.
 		WebAuthnFactorConfiguration: jsii.String("SINGLE_FACTOR"),
-		WebAuthnRelyingPartyId:      jsii.String(domain),
+		WebAuthnRelyingPartyId:      jsii.String(cfg.SiteDomainName),
 		WebAuthnUserVerification:    jsii.String("preferred"),
 	})
 	userPool.AddDependency(sesIdentity)

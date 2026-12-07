@@ -15,7 +15,7 @@ func NewGeoJournalStack(scope constructs.Construct, id string, cfg EnvConfig, pr
 
 	s3Resources := createUploadBucketResources(stack, projectStackName, cfg)
 
-	role := createBaseRole(stack, projectStackName, cfg, s3Resources.S3PolicyDocument)
+	role := createBaseRole(stack, projectStackName, s3Resources.S3PolicyDocument)
 
 	sesResources := createSESResources(stack, cfg)
 
@@ -23,7 +23,10 @@ func NewGeoJournalStack(scope constructs.Construct, id string, cfg EnvConfig, pr
 
 	apigatewayResources := createAPIGatewayResources(stack, projectStackName, cfg, role, cognitoResources)
 
-	createCustomDomainResources(stack, cfg, apigatewayResources.Gateway, cfg.Env)
+	// The API is served only at its default execute-api endpoint. The front end
+	// (qsweber/geo-journal-web) proxies /api/* to it through its CloudFront distribution; its
+	// config holds this endpoint's hostname, so update it there if the API is ever replaced.
+	apiHostname := fmt.Sprintf("%s.execute-api.%s.amazonaws.com", *apigatewayResources.Api.Ref(), cfg.Region)
 
 	awscdk.NewCfnOutput(stack, jsii.String("LambdaName"), &awscdk.CfnOutputProps{
 		Value: apigatewayResources.Function.FunctionName(),
@@ -37,16 +40,8 @@ func NewGeoJournalStack(scope constructs.Construct, id string, cfg EnvConfig, pr
 	awscdk.NewCfnOutput(stack, jsii.String("CognitoUserPoolClientId"), &awscdk.CfnOutputProps{
 		Value: cognitoResources.UserPoolClient.AttrClientId(),
 	})
-	awscdk.NewCfnOutput(stack, jsii.String("InvocationURL"), &awscdk.CfnOutputProps{
-		Value: jsii.String(fmt.Sprintf(
-			"https://%s.execute-api.%s.amazonaws.com/%s",
-			*apigatewayResources.Gateway.AttrRestApiId(),
-			cfg.Region,
-			cfg.Env,
-		)),
-	})
-	awscdk.NewCfnOutput(stack, jsii.String("CustomDomainURL"), &awscdk.CfnOutputProps{
-		Value: jsii.String(fmt.Sprintf("https://%s", cfg.ApiDomainName)),
+	awscdk.NewCfnOutput(stack, jsii.String("ApiURL"), &awscdk.CfnOutputProps{
+		Value: jsii.String(fmt.Sprintf("https://%s/v1", apiHostname)),
 	})
 
 	return stack

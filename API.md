@@ -1,12 +1,15 @@
 # Geo Journal API
 
-Base URL depends on environment. All endpoints are prefixed with `/api/v0`.
+The API serves `/v1/...` at its execute-api endpoint (the stack's `ApiURL` output). Browsers call
+it through the front end's own origin: geo-journal-web's CloudFront distribution sends `/api/*` to
+the API with the `/api` prefix stripped, so `https://geojournal.quinnweber.com/api/v1/ping`
+reaches `GET /v1/ping`. The paths below are as the front end calls them.
 
-All responses have the following headers:
+All responses have the following headers (there is no CORS configuration):
 
 ```
 Content-Type: application/json
-Access-Control-Allow-Origin: *
+Cache-Control: no-store
 ```
 
 ---
@@ -25,7 +28,7 @@ The token is obtained from Cognito after the user signs in. The API validates th
 
 ## Endpoints
 
-### `GET /api/v0/status`
+### `GET /api/v1/ping`
 
 Health check. No authentication required.
 
@@ -39,7 +42,7 @@ Health check. No authentication required.
 
 ---
 
-### `GET /api/v0/images`
+### `GET /api/v1/images`
 
 Returns all images uploaded by the authenticated user.
 
@@ -81,7 +84,7 @@ Returns all images uploaded by the authenticated user.
 
 ---
 
-### `POST /api/v0/presign`
+### `POST /api/v1/presign`
 
 Generates a presigned S3 POST form that allows the client to upload an image directly to S3.
 
@@ -141,7 +144,7 @@ The presigned form expires in **1 hour**.
 
 ---
 
-### `DELETE /api/v0/images/{imageID}`
+### `DELETE /api/v1/images/{imageID}`
 
 Deletes an image uploaded by the authenticated user. The user can only delete images they uploaded.
 

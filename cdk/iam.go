@@ -38,9 +38,9 @@ var logPolicyDocument = map[string]interface{}{
 // createBaseRole builds the Lambda execution role. CloudFormation has no standalone
 // "attached role policy" resource for inline policies - they are just entries in the Role's
 // own Policies property - so both inline policies are embedded directly on the CfnRole here.
-func createBaseRole(scope constructs.Construct, projectStackName string, cfg EnvConfig, s3PolicyDocument map[string]interface{}) awsiam.CfnRole {
+func createBaseRole(scope constructs.Construct, projectStackName string, s3PolicyDocument map[string]interface{}) awsiam.CfnRole {
 	role := awsiam.NewCfnRole(scope, jsii.String("TaskExecRole"), &awsiam.CfnRoleProps{
-		RoleName:                 jsii.String(cfg.TaskExecRoleName),
+		RoleName:                 jsii.String(projectStackName + "-task-exec-role"),
 		AssumeRolePolicyDocument: assumeRolePolicyDocument,
 		Policies: []interface{}{
 			&awsiam.CfnRole_PolicyProperty{

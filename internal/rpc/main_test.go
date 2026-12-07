@@ -62,7 +62,7 @@ func (v passingTokenVerifier) VerifyToken(ctx context.Context, tokenString strin
 func TestStatus(t *testing.T) {
 	resp := Handler(
 		context.Background(),
-		Request{Method: "GET", Path: "/api/v0/status", Headers: map[string]string{}},
+		Request{Method: "GET", Path: "/v1/ping", Headers: map[string]string{}},
 		testServer{},
 		failingTokenVerifier{},
 	)
@@ -71,7 +71,7 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 
-	if resp.Body != `{"text":"ok"}` {
+	if resp.Body != `{"text":"ok","timestamp":""}` {
 		t.Fatalf("unexpected body: %s", resp.Body)
 	}
 }
@@ -81,7 +81,7 @@ func TestImagesBadAuth(t *testing.T) {
 		context.Background(),
 		Request{
 			Method:  "GET",
-			Path:    "/api/v0/images",
+			Path:    "/v1/images",
 			Headers: map[string]string{"Authorization": "foo"},
 		},
 		testServer{},
@@ -98,7 +98,7 @@ func TestDeleteImageSuccessNoContent(t *testing.T) {
 		context.Background(),
 		Request{
 			Method:  "DELETE",
-			Path:    "/api/v0/images/image-123",
+			Path:    "/v1/images/image-123",
 			Headers: map[string]string{"Authorization": "Bearer valid-token"},
 		},
 		deleteTestServer{},
@@ -123,7 +123,7 @@ func TestDeleteImageBadAuth(t *testing.T) {
 		context.Background(),
 		Request{
 			Method:  "DELETE",
-			Path:    "/api/v0/images/image-123",
+			Path:    "/v1/images/image-123",
 			Headers: map[string]string{"Authorization": "foo"},
 		},
 		deleteTestServer{},
@@ -140,7 +140,7 @@ func TestDeleteImageMissingPathID(t *testing.T) {
 		context.Background(),
 		Request{
 			Method:  "DELETE",
-			Path:    "/api/v0/images/",
+			Path:    "/v1/images/",
 			Headers: map[string]string{"Authorization": "Bearer valid-token"},
 		},
 		deleteTestServer{},
@@ -157,7 +157,7 @@ func TestDeleteImageInvalidPath(t *testing.T) {
 		context.Background(),
 		Request{
 			Method:  "DELETE",
-			Path:    "/api/v0/images/image-123/extra",
+			Path:    "/v1/images/image-123/extra",
 			Headers: map[string]string{"Authorization": "Bearer valid-token"},
 		},
 		deleteTestServer{},
@@ -174,7 +174,7 @@ func TestDeleteImageNotFound(t *testing.T) {
 		context.Background(),
 		Request{
 			Method:  "DELETE",
-			Path:    "/api/v0/images/image-123",
+			Path:    "/v1/images/image-123",
 			Headers: map[string]string{"Authorization": "Bearer valid-token"},
 		},
 		deleteTestServer{deleteErr: server.ErrImageNotFound},
@@ -191,7 +191,7 @@ func TestDeleteImageBadRequestFromService(t *testing.T) {
 		context.Background(),
 		Request{
 			Method:  "DELETE",
-			Path:    "/api/v0/images/image-123",
+			Path:    "/v1/images/image-123",
 			Headers: map[string]string{"Authorization": "Bearer valid-token"},
 		},
 		deleteTestServer{deleteErr: server.ErrImageIDRequired},

@@ -1,5 +1,7 @@
 # Geo Journal API
 
+![CI](https://github.com/qsweber/geo-journal/actions/workflows/production.yml/badge.svg)
+
 This repository contains:
 
 - A local HTTP API entrypoint at cmd/api/main.go
@@ -10,7 +12,7 @@ This repository contains:
 
 ## Prerequisites
 
-1. Go 1.24+
+1. Go 1.25+
 2. (Optional, for deployment) Node.js 20+, the AWS CDK CLI, and AWS credentials
 
 ## Run The API Locally
@@ -28,19 +30,19 @@ The server listens on port 8080.
 1. Service status:
 
 ```bash
-curl -i http://localhost:8080/api/v0/status
+curl -i http://localhost:8080/v1/ping
 ```
 
 2. List images without auth (expected 401):
 
 ```bash
-curl -i http://localhost:8080/api/v0/images
+curl -i http://localhost:8080/v1/images
 ```
 
 3. List images with JWT auth (expected 200 with a valid token):
 
 ```bash
-curl -i -H "Authorization: <jwt-token>" http://localhost:8080/api/v0/images
+curl -i -H "Authorization: <jwt-token>" http://localhost:8080/v1/images
 ```
 
 4. Create an upload presign form:
@@ -50,7 +52,7 @@ curl -i -X POST \
 	-H "Authorization: <jwt-token>" \
 	-H "Content-Type: application/x-www-form-urlencoded" \
 	--data "latitude=45.12&longitude=-122.64&taken_at=1714000000&name=my-photo.jpg" \
-	http://localhost:8080/api/v0/presign
+	http://localhost:8080/v1/presign
 ```
 
 Expected body for successful status request:
@@ -82,6 +84,12 @@ The Lambda entrypoint uses Cognito verification when these environment variables
 
 If configuration is missing, auth verification is disabled in Lambda initialization.
 
+## Test
+
+```bash
+make test
+```
+
 ## Build Lambda Artifact
 
 Use the included make target:
@@ -102,6 +110,25 @@ The `cdk/` directory is a standalone Go module containing a CDK app that defines
 user pool/client and SES domain identity used for authentication - the paired
 [geo-journal-web](https://github.com/qsweber/geo-journal-web) frontend just consumes the
 resulting pool ID/client ID as config.
+
+The API is an API Gateway HTTP API (`cdk/apigateway.go`) served at its default execute-api
+endpoint, backed by a Go Lambda on the `provided.al2023` runtime. The stack's `ApiURL` output is
+the endpoint's base URL. geo-journal-web's CloudFront distribution proxies `/api/*` to that
+endpoint, and its `cdk/config/*.json` holds the hostname, so update it there if the API is ever
+replaced. Only `/v1/...` reaches the Lambda; other paths get a `404` from API Gateway. There is no
+CORS configuration: browsers reach the API only through the front end's own origin. The stage is
+throttled at 50 requests/second (bursts up to 100) and the Lambda's reserved concurrency is 20.
+Each request is logged as one JSON line in the `/geo-journal-<env>/api-access` log
+group, and the Lambda logs to `/geo-journal-<env>/apigateway-function`. Log groups keep 30 days
+of logs.
+
+Pull requests deploy `geo-journal-dev` and merges to `main` deploy `geo-journal-prod` via GitHub
+Actions. Deploys to one environment never overlap: each workflow is in a `deploy-dev` /
+`deploy-prod` concurrency group with `cancel-in-progress: false`. No AWS secrets are needed:
+workflows assume the `github-actions-deploy` IAM role via GitHub OIDC (defined in
+[qsweber/infrastructure](https://github.com/qsweber/infrastructure)).
+
+To deploy by hand:
 
 1. Install the pinned CDK CLI (only needed once):
 
