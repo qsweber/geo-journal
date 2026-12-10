@@ -3,7 +3,6 @@ package main
 import (
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscognito"
-	"github.com/aws/aws-cdk-go/awscdk/v2/awsses"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -13,16 +12,18 @@ type CognitoResources struct {
 	UserPoolClient awscognito.CfnUserPoolClient
 }
 
-// createCognitoResources relocates the Cognito user pool + client that were originally created
-// by the geo-journal-web frontend's Pulumi stack. They're named after the frontend's domain
-// (not this backend's), since that's what they were created as and must match for `cdk import`.
-func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdentity awsses.CfnEmailIdentity) *CognitoResources {
-	domain := cfg.FrontendDomainName
+// createCognitoResources builds the Cognito user pool and client. Both were adopted with
+// `cdk import` and keep their original names, which are based on CognitoNameDomain.
+//
+// Verification email is sent through the SES identity for the apex sender domain, which the
+// infrastructure repo's dns stack owns; this stack only references it by ARN.
+func createCognitoResources(scope constructs.Construct, cfg EnvConfig) *CognitoResources {
+	domain := cfg.CognitoNameDomain
 
 	sesSourceArn := awscdk.Stack_Of(scope).FormatArn(&awscdk.ArnComponents{
 		Service:      jsii.String("ses"),
 		Resource:     jsii.String("identity"),
-		ResourceName: jsii.String(domain),
+		ResourceName: jsii.String(emailDomain),
 	})
 
 	userPool := awscognito.NewCfnUserPool(scope, jsii.String("UserPool"), &awscognito.CfnUserPoolProps{
@@ -39,7 +40,7 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 		DeletionProtection:     jsii.String("INACTIVE"),
 		EmailConfiguration: &awscognito.CfnUserPool_EmailConfigurationProperty{
 			EmailSendingAccount: jsii.String("DEVELOPER"),
-			From:                jsii.String("\"" + domain + "\" <no-reply@" + domain + ">"),
+			From:                jsii.String("\"Geo Journal\" <" + cfg.EmailFromAddress + ">"),
 			SourceArn:           sesSourceArn,
 		},
 		MfaConfiguration: jsii.String("OFF"),
@@ -61,7 +62,7 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 		VerificationMessageTemplate: &awscognito.CfnUserPool_VerificationMessageTemplateProperty{
 			DefaultEmailOption: jsii.String("CONFIRM_WITH_CODE"),
 			EmailMessage:       jsii.String("Your verification code is {####}"),
-			EmailSubject:       jsii.String("Verify your email with " + domain),
+			EmailSubject:       jsii.String("Verify your email with Geo Journal"),
 		},
 		// Lets users register and sign in with a passkey as an alternative to a
 		// password, on top of the existing PASSWORD first factor above. The relying party is
@@ -70,7 +71,6 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 		WebAuthnRelyingPartyId:      jsii.String(cfg.SiteDomainName),
 		WebAuthnUserVerification:    jsii.String("preferred"),
 	})
-	userPool.AddDependency(sesIdentity)
 	userPool.ApplyRemovalPolicy(awscdk.RemovalPolicy_RETAIN, nil)
 
 	userPoolClient := awscognito.NewCfnUserPoolClient(scope, jsii.String("UserPoolClient"), &awscognito.CfnUserPoolClientProps{

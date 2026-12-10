@@ -107,9 +107,14 @@ This produces:
 
 The `cdk/` directory is a standalone Go module containing a CDK app that defines two stacks,
 `geo-journal-dev` and `geo-journal-prod`, each targeting `us-west-2`. It also owns the Cognito
-user pool/client and SES domain identity used for authentication - the paired
+user pool/client used for authentication - the paired
 [geo-journal-web](https://github.com/qsweber/geo-journal-web) frontend just consumes the
 resulting pool ID/client ID as config.
+
+Cognito sends verification email from `geojournal-no-reply@quinnweber.com` (prod) and
+`geojournal-dev-no-reply@quinnweber.com` (dev) through the `quinnweber.com` SES identity. This
+repo deploys no SES or DNS records for it: the identity belongs to the dns stack in
+[qsweber/infrastructure](https://github.com/qsweber/infrastructure).
 
 The API is an API Gateway HTTP API (`cdk/apigateway.go`) served at its default execute-api
 endpoint, backed by a Go Lambda on the `provided.al2023` runtime. The stack's `ApiURL` output is
@@ -162,5 +167,5 @@ npx cdk deploy geo-journal-dev
 npx cdk destroy geo-journal-dev
 ```
 
-Note: the Cognito user pool/client and SES domain identity/Route53 records are deployed with a
-`RETAIN` removal policy, so `cdk destroy` will leave them in place.
+Note: the Cognito user pool/client are deployed with a `RETAIN` removal policy, so `cdk destroy`
+will leave them in place.

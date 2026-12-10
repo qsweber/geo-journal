@@ -17,9 +17,7 @@ func NewGeoJournalStack(scope constructs.Construct, id string, cfg EnvConfig, pr
 
 	role := createBaseRole(stack, projectStackName, s3Resources.S3PolicyDocument)
 
-	sesResources := createSESResources(stack, cfg)
-
-	cognitoResources := createCognitoResources(stack, cfg, sesResources.EmailIdentity)
+	cognitoResources := createCognitoResources(stack, cfg)
 
 	apigatewayResources := createAPIGatewayResources(stack, projectStackName, cfg, role, cognitoResources)
 

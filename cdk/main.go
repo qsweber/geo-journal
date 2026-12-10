@@ -11,12 +11,13 @@ type EnvConfig struct {
 	Env     string
 	Account string
 	Region  string
-	ZoneID  string
 
-	// The domain the Cognito user pool and SES email identity are named after (and that
-	// verification email is sent from). It must not change: the pool and identity were adopted
-	// from geo-journal-web and keep their original names.
-	FrontendDomainName string
+	// The domain the Cognito user pool and client names are based on. It must not change: they
+	// were adopted from geo-journal-web and keep their original names.
+	CognitoNameDomain string
+
+	// The address Cognito sends verification email from. It is on emailDomain, the apex domain.
+	EmailFromAddress string
 
 	// Hostname geo-journal-web serves the site at. Passkeys are bound to it (the WebAuthn
 	// relying party ID), so it must match geo-journal-web's cdk/config/*.json siteDomain.
@@ -24,12 +25,14 @@ type EnvConfig struct {
 
 	UploadBucketName string
 
-	// Already-existing Cognito/SES resources being relocated from geo-journal-web's Pulumi
-	// state into this stack.
+	// IDs of the adopted Cognito user pool and client.
 	CognitoUserPoolID       string
 	CognitoUserPoolClientID string
-	SESVerificationToken    string
 }
+
+// emailDomain is the apex domain mail is sent from. Its SES identity belongs to the
+// infrastructure repo's dns stack, so this app only references it.
+const emailDomain = "quinnweber.com"
 
 func main() {
 	app := awscdk.NewApp(nil)
@@ -40,13 +43,12 @@ func main() {
 		Env:                     "dev",
 		Account:                 account,
 		Region:                  "us-west-2",
-		ZoneID:                  "Z07290422T6PHN4TKVNW0",
-		FrontendDomainName:      "dev-geojournal.quinnweber.com",
+		CognitoNameDomain:       "dev-geojournal.quinnweber.com",
+		EmailFromAddress:        "geojournal-dev-no-reply@quinnweber.com",
 		SiteDomainName:          "geojournal-dev.quinnweber.com",
 		UploadBucketName:        "geo-journal-dev-uploads",
 		CognitoUserPoolID:       "us-west-2_cZd2FyC4g",
 		CognitoUserPoolClientID: "1lg8ab88foqkg9upe0v3t7krs6",
-		SESVerificationToken:    "P+vE8JXBsoTf9G5Swd9upRPr5KdHZZRnIT5Nyz4CHmQ=",
 	}, &awscdk.StackProps{
 		Env: &awscdk.Environment{
 			Account: jsii.String(account),
@@ -58,13 +60,12 @@ func main() {
 		Env:                     "prod",
 		Account:                 account,
 		Region:                  "us-west-2",
-		ZoneID:                  "Z07290422T6PHN4TKVNW0",
-		FrontendDomainName:      "geojournal.quinnweber.com",
+		CognitoNameDomain:       "geojournal.quinnweber.com",
+		EmailFromAddress:        "geojournal-no-reply@quinnweber.com",
 		SiteDomainName:          "geojournal.quinnweber.com",
 		UploadBucketName:        "geo-journal-prod-uploads",
 		CognitoUserPoolID:       "us-west-2_E17RlloBP",
 		CognitoUserPoolClientID: "4chj22ktu0op51bs8obgrn46p0",
-		SESVerificationToken:    "uKKn/6jG9xnXTSbgVuYiPV8qlbJwQCt091Ko+kH43U0=",
 	}, &awscdk.StackProps{
 		Env: &awscdk.Environment{
 			Account: jsii.String(account),
