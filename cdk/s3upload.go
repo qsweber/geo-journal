@@ -29,7 +29,7 @@ func createS3UploadResources(scope constructs.Construct, projectStackName string
 		Handler:       jsii.String("bootstrap"),
 		Role:          role.AttrArn(),
 		LoggingConfig: functionLogging(scope, "S3UploadFunctionLogs", projectStackName, "s3-upload-function"),
-		Runtime:       jsii.String("provided.al2"),
+		Runtime:       jsii.String("provided.al2023"),
 		Code: &awslambda.CfnFunction_CodeProperty{
 			S3Bucket: asset.S3BucketName(),
 			S3Key:    asset.S3ObjectKey(),
