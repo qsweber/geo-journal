@@ -80,13 +80,14 @@ For local development, cmd/api/main.go uses a mock token verifier.
 
 ## Lambda Auth Behavior
 
-The Lambda entrypoint uses Cognito verification when these environment variables are set:
+The Lambda entrypoint verifies tokens against the Cognito user pool named by these environment
+variables, which the stack sets:
 
-- COGNITO_REGION
 - COGNITO_USER_POOL_ID
 - COGNITO_CLIENT_ID
 
-If configuration is missing, auth verification is disabled in Lambda initialization.
+The pool's region is the function's own (`AWS_REGION`, set by the Lambda runtime). If any of these
+is missing, the function fails to start, so every request errors, including `/v1/ping`.
 
 ## Tests
 

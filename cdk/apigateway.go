@@ -77,7 +77,6 @@ func createAPIGatewayResources(
 		Environment: &awslambda.CfnFunction_EnvironmentProperty{
 			Variables: map[string]*string{
 				"GEO_JOURNAL_UPLOAD_BUCKET": s3Resources.UploadBucket.Ref(),
-				"COGNITO_REGION":            jsii.String(cfg.Region),
 				"COGNITO_USER_POOL_ID":      cognitoResources.UserPool.AttrUserPoolId(),
 				"COGNITO_CLIENT_ID":         cognitoResources.UserPoolClient.AttrClientId(),
 			},
