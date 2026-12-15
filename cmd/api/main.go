@@ -65,9 +65,7 @@ func main() {
 		}
 	}
 
-	http.HandleFunc("/api/v0/status", genericHandler)
-	http.HandleFunc("/api/v0/images", genericHandler)
-	http.HandleFunc("/api/v0/presign", genericHandler)
+	http.HandleFunc("/v1/", genericHandler)
 
 	if err := http.ListenAndServe(":8080", nil); err != nil {
 		log.Fatalf("api server failed: %v", err)

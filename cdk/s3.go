@@ -15,8 +15,10 @@ type S3Resources struct {
 }
 
 func createUploadBucketResources(scope constructs.Construct, projectStackName string, cfg EnvConfig) *S3Resources {
+	bucketName := projectStackName + "-uploads"
+
 	bucket := awss3.NewCfnBucket(scope, jsii.String("UploadBucket"), &awss3.CfnBucketProps{
-		BucketName: jsii.String(cfg.UploadBucketName),
+		BucketName: jsii.String(bucketName),
 		PublicAccessBlockConfiguration: &awss3.CfnBucket_PublicAccessBlockConfigurationProperty{
 			BlockPublicAcls:       jsii.Bool(true),
 			BlockPublicPolicy:     jsii.Bool(true),
@@ -29,7 +31,7 @@ func createUploadBucketResources(scope constructs.Construct, projectStackName st
 		},
 	})
 
-	bucketArn := fmt.Sprintf("arn:aws:s3:::%s", cfg.UploadBucketName)
+	bucketArn := fmt.Sprintf("arn:aws:s3:::%s", bucketName)
 	s3PolicyDocument := map[string]interface{}{
 		"Version": "2012-10-17",
 		"Statement": []interface{}{

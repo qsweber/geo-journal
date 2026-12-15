@@ -17,7 +17,6 @@ import (
 var cognitoVerifier *auth.CognitoVerifier
 
 func init() {
-	// Initialize Cognito verifier at startup
 	config, err := auth.GetCognitoConfig()
 	if err != nil {
 		log.Printf("Warning: Failed to load Cognito config: %v", err)
@@ -29,23 +28,12 @@ func init() {
 	}
 }
 
-func handler(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
-	// Handle CORS preflight requests
-	if request.HTTPMethod == "OPTIONS" {
-		return events.APIGatewayProxyResponse{
-			StatusCode: 200,
-			Headers: map[string]string{
-				"Access-Control-Allow-Origin":  "*",
-				"Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-				"Access-Control-Allow-Headers": "Content-Type, Authorization",
-				"Cache-Control":                "no-store",
-			},
-		}, nil
-	}
-
+// handler adapts HTTP API (payload format 2.0) events to the rpc package's Request/Response
+// types. Header names arrive lowercased.
+func handler(ctx context.Context, request events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
 	req := rpc.Request{
-		Method:      request.HTTPMethod,
-		Path:        request.Path,
+		Method:      request.RequestContext.HTTP.Method,
+		Path:        request.RawPath,
 		Headers:     request.Headers,
 		QueryParams: request.QueryStringParameters,
 		Form:        parseFormValues(request),
@@ -55,22 +43,17 @@ func handler(ctx context.Context, request events.APIGatewayProxyRequest) (events
 
 	resp := rpc.Handler(ctx, req, srv, cognitoVerifier)
 
-	return events.APIGatewayProxyResponse{
+	return events.APIGatewayV2HTTPResponse{
 		StatusCode: resp.StatusCode,
 		Body:       resp.Body,
 		Headers:    resp.Headers,
 	}, nil
-
 }
 
-func parseFormValues(request events.APIGatewayProxyRequest) map[string]string {
+func parseFormValues(request events.APIGatewayV2HTTPRequest) map[string]string {
 	form := map[string]string{}
 
-	contentType := request.Headers["Content-Type"]
-	if contentType == "" {
-		contentType = request.Headers["content-type"]
-	}
-	if !strings.Contains(strings.ToLower(contentType), "application/x-www-form-urlencoded") {
+	if !strings.Contains(strings.ToLower(request.Headers["content-type"]), "application/x-www-form-urlencoded") {
 		return form
 	}
 

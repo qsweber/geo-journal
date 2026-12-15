@@ -1,5 +1,11 @@
 # Geo Journal API
 
+![CI](https://github.com/qsweber/geo-journal/actions/workflows/production.yml/badge.svg)
+
+The backend for [geo-journal-web](https://github.com/qsweber/geo-journal-web), which serves it at
+`https://geojournal.quinnweber.com/api/v1/...` (dev: `https://geojournal-dev.quinnweber.com/api/v1/...`).
+See [API.md](./API.md) for the endpoints.
+
 This repository contains:
 
 - A local HTTP API entrypoint at cmd/api/main.go
@@ -10,8 +16,8 @@ This repository contains:
 
 ## Prerequisites
 
-1. Go 1.24+
-2. (Optional, for deployment) Node.js 20+, the AWS CDK CLI, and AWS credentials
+1. Go 1.25.8+
+2. (Optional, for deployment) Node.js 22+ and AWS credentials
 
 ## Run The API Locally
 
@@ -25,35 +31,35 @@ The server listens on port 8080.
 
 ### Endpoints
 
-1. Service status:
+1. Health check:
 
 ```bash
-curl -i http://localhost:8080/api/v0/status
+curl -i http://localhost:8080/v1/ping
 ```
 
 2. List images without auth (expected 401):
 
 ```bash
-curl -i http://localhost:8080/api/v0/images
+curl -i http://localhost:8080/v1/images
 ```
 
 3. List images with JWT auth (expected 200 with a valid token):
 
 ```bash
-curl -i -H "Authorization: <jwt-token>" http://localhost:8080/api/v0/images
+curl -i -H "Authorization: Bearer <jwt-token>" http://localhost:8080/v1/images
 ```
 
 4. Create an upload presign form:
 
 ```bash
 curl -i -X POST \
-	-H "Authorization: <jwt-token>" \
+	-H "Authorization: Bearer <jwt-token>" \
 	-H "Content-Type: application/x-www-form-urlencoded" \
 	--data "latitude=45.12&longitude=-122.64&taken_at=1714000000&name=my-photo.jpg" \
-	http://localhost:8080/api/v0/presign
+	http://localhost:8080/v1/presign
 ```
 
-Expected body for successful status request:
+Expected body for a successful ping:
 
 ```json
 {"text":"ok","timestamp":"2026-01-01T00:00:00Z"}
@@ -70,7 +76,7 @@ For local development, cmd/api/main.go uses a mock token verifier.
 
 - Upload presign responses include form-style `url` and `data` fields to preserve old client behavior.
 - Images are listed from the per-user S3 prefix and returned with string `latitude`, `longitude`, and `taken_at` fields.
-- Default upload bucket is `geojournal-uploads` and can be overridden with `GEO_JOURNAL_UPLOAD_BUCKET`.
+- The upload bucket is `geo-journal-{dev,prod}-uploads`, passed to the Lambda as `GEO_JOURNAL_UPLOAD_BUCKET`.
 
 ## Lambda Auth Behavior
 
@@ -82,58 +88,56 @@ The Lambda entrypoint uses Cognito verification when these environment variables
 
 If configuration is missing, auth verification is disabled in Lambda initialization.
 
+## Tests
+
+```bash
+make test
+```
+
 ## Build Lambda Artifact
 
-Use the included make target:
-
 ```bash
 make build-lambda
 ```
 
-This produces:
+This produces `bootstrap` and `handler.zip`, which the CDK app deploys as an asset.
 
-- bootstrap
-- handler.zip
+## Infrastructure
 
-## Deploy With CDK
+The `cdk/` directory is a standalone Go module containing a CDK app with two stacks,
+`geo-journal-dev` and `geo-journal-prod` (account `120356305272`, `us-west-2`). Each has:
 
-The `cdk/` directory is a standalone Go module containing a CDK app that defines two stacks,
-`geo-journal-dev` and `geo-journal-prod`, each targeting `us-west-2`. It also owns the Cognito
-user pool/client and SES domain identity used for authentication - the paired
-[geo-journal-web](https://github.com/qsweber/geo-journal-web) frontend just consumes the
-resulting pool ID/client ID as config.
+- the Lambda function (`geo-journal-{stage}-apigateway-function`) and its role;
+- an API Gateway HTTP API (`$default` stage, auto-deploy). Only `ANY /v1/{proxy+}` reaches the
+  Lambda. It has no custom domain: the stack outputs its base URL as `ApiURL`, and
+  geo-journal-web's CloudFront distribution sends `/api/*` to it. If the API is ever replaced,
+  update `apiHostname` in geo-journal-web's `cdk/config/{dev,prod}.json`;
+- the upload bucket (`geo-journal-{stage}-uploads`);
+- the Cognito user pool and app client geo-journal-web signs in with (retained if removed from the
+  stack). Cognito sends verification email from `geojournal-no-reply@quinnweber.com`
+  (dev: `geojournal-dev-no-reply@quinnweber.com`) through the `quinnweber.com` SES identity, which
+  is owned by the `dns` stack in [qsweber/infrastructure](https://github.com/qsweber/infrastructure);
+- log groups with 30-day retention, `/geo-journal-{stage}/apigateway-function` and
+  `/geo-journal-{stage}/api-access`.
 
-1. Install the pinned CDK CLI (only needed once):
-
-```bash
-cd cdk && npm install
-```
-
-2. One-time per AWS account/region, bootstrap the CDK toolkit:
-
-```bash
-npx cdk bootstrap aws://<account-id>/us-west-2
-```
-
-3. Build the Lambda artifact (from the repo root) so the CDK app has something to package:
+To work with it locally:
 
 ```bash
 make build-lambda
-```
-
-4. Review and deploy a stack:
-
-```bash
 cd cdk
+npm install
 npx cdk diff geo-journal-dev        # or geo-journal-prod
 npx cdk deploy geo-journal-dev
 ```
 
-5. Tear down when done:
+## CI/CD
 
-```bash
-npx cdk destroy geo-journal-dev
-```
+`.github/workflows/ci.yml` checks formatting, vets, tests and builds the Lambda zip, synthesizes
+both stacks, then deploys and calls `${ApiURL}/ping`.
 
-Note: the Cognito user pool/client and SES domain identity/Route53 records are deployed with a
-`RETAIN` removal policy, so `cdk destroy` will leave them in place.
+- Pull requests to `main` deploy `geo-journal-dev`; merges to `main` deploy `geo-journal-prod`.
+- Deploys to one environment never overlap: each workflow is in a `deploy-dev` / `deploy-prod`
+  concurrency group with `cancel-in-progress: false`.
+- Workflows assume the `github-actions-deploy` IAM role via GitHub OIDC (defined in
+  [qsweber/infrastructure](https://github.com/qsweber/infrastructure)), so no AWS secrets are
+  stored. The deploy job uses the `dev` and `prod` GitHub environments.
