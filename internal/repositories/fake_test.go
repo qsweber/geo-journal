@@ -14,6 +14,9 @@ const testTable = "test-records"
 type fakeDynamoDB struct {
 	putInput     *dynamodb.PutItemInput
 	putErr       error
+	getInput     *dynamodb.GetItemInput
+	getOutput    *dynamodb.GetItemOutput
+	getErr       error
 	updateInput  *dynamodb.UpdateItemInput
 	updateErr    error
 	deleteInput  *dynamodb.DeleteItemInput
@@ -29,6 +32,14 @@ func (f *fakeDynamoDB) PutItem(_ context.Context, params *dynamodb.PutItemInput,
 		return nil, f.putErr
 	}
 	return &dynamodb.PutItemOutput{}, nil
+}
+
+func (f *fakeDynamoDB) GetItem(_ context.Context, params *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	f.getInput = params
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	return f.getOutput, nil
 }
 
 func (f *fakeDynamoDB) UpdateItem(_ context.Context, params *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {

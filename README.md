@@ -60,13 +60,13 @@ curl -i http://localhost:8080/v1/ping
 ```bash
 curl -i -X POST \
 	-H "Authorization: Bearer local" \
-	-H "Content-Type: application/x-www-form-urlencoded" \
-	--data "latitude=45.12&longitude=-122.64&taken_at=1714000000&name=my-photo.jpg" \
-	http://localhost:8080/v1/presign
+	-H "Content-Type: application/json" \
+	--data '{"name":"my-photo.jpg","latitude":45.12,"longitude":-122.64,"taken_at":"2024-04-24T22:13:20Z"}' \
+	http://localhost:8080/v1/photos
 ```
 
 ```bash
-curl -i -H "Authorization: Bearer local" http://localhost:8080/v1/images
+curl -i -H "Authorization: Bearer local" http://localhost:8080/v1/photos
 ```
 
 ## Lambda Auth Behavior

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +30,8 @@ type fakePhotos struct {
 	created   *repositories.NewPhoto
 	expiresAt time.Time
 	createErr error
+	got       *repositories.Photo
+	getErr    error
 	listed    []repositories.Photo
 	listErr   error
 	deleted   []string
@@ -44,7 +45,18 @@ func (f *fakePhotos) CreatePendingPhoto(_ context.Context, photo repositories.Ne
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
-	return &repositories.Photo{ID: photo.ID}, nil
+	return &repositories.Photo{
+		ID: photo.ID, UserID: photo.UserID, Name: photo.Name, Latitude: photo.Latitude, Longitude: photo.Longitude,
+		TakenAt: photo.TakenAt.Unix(), S3Key: repositories.PhotoS3Key(photo.UserID, photo.ID),
+		Status: repositories.PhotoStatusPending, CreatedAt: 1700000000000, TTL: expiresAt.Unix(),
+	}, nil
+}
+
+func (f *fakePhotos) GetPhoto(_ context.Context, userID, photoID string) (*repositories.Photo, error) {
+	if userID != testUser {
+		return nil, errors.New("wrong user")
+	}
+	return f.got, f.getErr
 }
 
 func (f *fakePhotos) MarkPhotoReady(context.Context, string, string) (bool, error) {
@@ -92,25 +104,13 @@ func newTestServer(photos *fakePhotos, storage *fakeStorage) Server {
 	})
 }
 
-var authHeaders = map[string]string{"Authorization": "Bearer token"}
+var authHeaders = map[string]string{"authorization": "Bearer token"}
 
-func formRequest(values url.Values) Request {
-	return Request{
-		Method:  "POST",
-		Path:    "/v1/presign",
-		Headers: map[string]string{"authorization": "Bearer token", "content-type": "application/x-www-form-urlencoded"},
-		Body:    values.Encode(),
-	}
+func request(method, path, body string) Request {
+	return Request{Method: method, Path: path, Headers: authHeaders, Body: body}
 }
 
-func validForm() url.Values {
-	return url.Values{
-		"name":      {"sunset.jpg"},
-		"latitude":  {"45.5231"},
-		"longitude": {"-122.6765"},
-		"taken_at":  {"1714000000"},
-	}
-}
+const validBody = `{"name":"sunset.jpg","latitude":45.5231,"longitude":-122.6765,"taken_at":"2024-04-24T22:13:20Z"}`
 
 func decode[T any](t *testing.T, resp Response) T {
 	t.Helper()
@@ -119,6 +119,13 @@ func decode[T any](t *testing.T, resp Response) T {
 		t.Fatalf("invalid JSON body %q: %v", resp.Body, err)
 	}
 	return out
+}
+
+func readyPhoto(id string, takenAt int64) repositories.Photo {
+	return repositories.Photo{
+		ID: id, UserID: testUser, Name: id + ".jpg", Latitude: 45.5, Longitude: -122.6, TakenAt: takenAt,
+		S3Key: testUser + "/" + id, Status: repositories.PhotoStatusReady, CreatedAt: 1700000000000,
+	}
 }
 
 func TestPing(t *testing.T) {
@@ -132,21 +139,28 @@ func TestPing(t *testing.T) {
 }
 
 func TestRouting(t *testing.T) {
+	id := uuid.NewString()
 	tests := []struct {
 		method, path string
 		want         int
+		allow        string
 	}{
-		{"POST", "/v1/ping", 405},
-		{"POST", "/v1/images", 405},
-		{"GET", "/v1/presign", 405},
-		{"GET", "/v1/images/" + uuid.NewString(), 405},
-		{"DELETE", "/v1/images/a/b", 404},
-		{"GET", "/v1/unknown", 404},
+		{"POST", "/v1/ping", 405, "GET"},
+		{"PUT", "/v1/photos", 405, "GET, POST"},
+		{"POST", "/v1/photos/" + id, 405, "GET, DELETE"},
+		{"GET", "/v1/photos/", 404, ""},
+		{"GET", "/v1/photos/a/b", 404, ""},
+		{"GET", "/v1/images", 404, ""},
+		{"POST", "/v1/presign", 404, ""},
+		{"GET", "/v1/unknown", 404, ""},
 	}
 	for _, tt := range tests {
-		resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), Request{Method: tt.method, Path: tt.path, Headers: authHeaders})
+		resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), request(tt.method, tt.path, ""))
 		if resp.StatusCode != tt.want {
 			t.Errorf("%s %s = %d, want %d", tt.method, tt.path, resp.StatusCode, tt.want)
+		}
+		if resp.Headers["Allow"] != tt.allow {
+			t.Errorf("%s %s Allow = %q, want %q", tt.method, tt.path, resp.Headers["Allow"], tt.allow)
 		}
 	}
 }
@@ -157,11 +171,13 @@ func TestProtectedRoutesRequireAuth(t *testing.T) {
 		PhotoStorage:    &fakeStorage{},
 		CognitoVerifier: fakeVerifier{err: errors.New("bad token")},
 	})
+	id := uuid.NewString()
 	for _, req := range []Request{
-		{Method: "GET", Path: "/v1/images", Headers: authHeaders},
-		formRequest(validForm()),
-		{Method: "DELETE", Path: "/v1/images/" + uuid.NewString(), Headers: authHeaders},
-		{Method: "GET", Path: "/v1/images"},
+		request("GET", "/v1/photos", ""),
+		request("POST", "/v1/photos", validBody),
+		request("GET", "/v1/photos/"+id, ""),
+		request("DELETE", "/v1/photos/"+id, ""),
+		{Method: "GET", Path: "/v1/photos"},
 	} {
 		if resp := srv.Handle(context.Background(), req); resp.StatusCode != 401 {
 			t.Errorf("%s %s = %d, want 401", req.Method, req.Path, resp.StatusCode)
@@ -169,67 +185,89 @@ func TestProtectedRoutesRequireAuth(t *testing.T) {
 	}
 }
 
-func TestListImages(t *testing.T) {
-	photos := &fakePhotos{listed: []repositories.Photo{
-		{ID: "old", Name: "a.jpg", Latitude: "1", Longitude: "2", TakenAt: 100, S3Key: testUser + "/old"},
-		{ID: "new", Name: "b.jpg", Latitude: "3", Longitude: "4", TakenAt: 200, S3Key: testUser + "/new"},
-	}}
-	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/v1/images", Headers: authHeaders})
+func TestResponsesHaveNoCORSHeaders(t *testing.T) {
+	resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/v1/ping"})
+	if _, ok := resp.Headers["Access-Control-Allow-Origin"]; ok {
+		t.Error("response has a CORS header")
+	}
+	if resp.Headers["Cache-Control"] != "no-store" || resp.Headers["Content-Type"] != "application/json" {
+		t.Errorf("headers = %v", resp.Headers)
+	}
+}
+
+func TestListPhotos(t *testing.T) {
+	photos := &fakePhotos{listed: []repositories.Photo{readyPhoto("old", 100), readyPhoto("new", 200)}}
+	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), request("GET", "/v1/photos", ""))
 	if resp.StatusCode != 200 {
 		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, resp.Body)
 	}
 
-	out := decode[imagesOutput](t, resp)
-	want := []imageOutput{
-		{ID: "new", Name: "b.jpg", Latitude: "3", Longitude: "4", TakenAt: "200", PresignedURL: "https://download/" + testUser + "/new"},
-		{ID: "old", Name: "a.jpg", Latitude: "1", Longitude: "2", TakenAt: "100", PresignedURL: "https://download/" + testUser + "/old"},
+	out := decode[photosOutput](t, resp)
+	want := []photoOutput{
+		{ID: "new", Name: "new.jpg", Latitude: 45.5, Longitude: -122.6, TakenAt: "1970-01-01T00:03:20Z", CreatedAt: "2023-11-14T22:13:20Z", Status: "ready", URL: "https://download/" + testUser + "/new"},
+		{ID: "old", Name: "old.jpg", Latitude: 45.5, Longitude: -122.6, TakenAt: "1970-01-01T00:01:40Z", CreatedAt: "2023-11-14T22:13:20Z", Status: "ready", URL: "https://download/" + testUser + "/old"},
 	}
-	if len(out.Images) != len(want) {
-		t.Fatalf("images = %+v", out.Images)
+	if len(out.Photos) != len(want) {
+		t.Fatalf("photos = %+v", out.Photos)
 	}
 	for i := range want {
-		if out.Images[i] != want[i] {
-			t.Errorf("images[%d] = %+v, want %+v", i, out.Images[i], want[i])
+		if out.Photos[i] != want[i] {
+			t.Errorf("photos[%d] = %+v, want %+v", i, out.Photos[i], want[i])
 		}
 	}
 }
 
-func TestListImages_EmptyIsArray(t *testing.T) {
-	resp := newTestServer(&fakePhotos{listed: []repositories.Photo{}}, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/v1/images", Headers: authHeaders})
-	if resp.Body != `{"images":[]}` {
+func TestListPhotos_EmptyIsArray(t *testing.T) {
+	resp := newTestServer(&fakePhotos{listed: []repositories.Photo{}}, &fakeStorage{}).Handle(context.Background(), request("GET", "/v1/photos", ""))
+	if resp.Body != `{"photos":[]}` {
 		t.Errorf("body = %s", resp.Body)
 	}
 }
 
-func TestCreateImage(t *testing.T) {
+func TestCreatePhoto(t *testing.T) {
 	photos := &fakePhotos{}
 	storage := &fakeStorage{}
 	before := time.Now()
 
-	resp := newTestServer(photos, storage).Handle(context.Background(), formRequest(validForm()))
-	if resp.StatusCode != 200 {
-		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, resp.Body)
+	resp := newTestServer(photos, storage).Handle(context.Background(), request("POST", "/v1/photos", validBody))
+	if resp.StatusCode != 201 {
+		t.Fatalf("status = %d, want 201: %s", resp.StatusCode, resp.Body)
 	}
 
-	out := decode[createImageOutput](t, resp)
-	if _, err := uuid.Parse(out.ID); err != nil {
-		t.Errorf("id %q is not a UUID", out.ID)
+	out := decode[createPhotoOutput](t, resp)
+	if _, err := uuid.Parse(out.Photo.ID); err != nil {
+		t.Errorf("id %q is not a UUID", out.Photo.ID)
 	}
-	if storage.uploadKey != testUser+"/"+out.ID {
-		t.Errorf("upload key = %q, want %q", storage.uploadKey, testUser+"/"+out.ID)
+	if resp.Headers["Location"] != "/v1/photos/"+out.Photo.ID {
+		t.Errorf("Location = %q", resp.Headers["Location"])
 	}
-	if out.URL == "" || out.Data["key"] != storage.uploadKey {
-		t.Errorf("output = %+v", out)
+	wantPhoto := photoOutput{
+		ID: out.Photo.ID, Name: "sunset.jpg", Latitude: 45.5231, Longitude: -122.6765,
+		TakenAt: "2024-04-24T22:13:20Z", CreatedAt: "2023-11-14T22:13:20Z", Status: "pending",
 	}
-	for field := range out.Data {
+	if out.Photo != wantPhoto {
+		t.Errorf("photo = %+v, want %+v", out.Photo, wantPhoto)
+	}
+
+	if storage.uploadKey != testUser+"/"+out.Photo.ID {
+		t.Errorf("upload key = %q, want %q", storage.uploadKey, testUser+"/"+out.Photo.ID)
+	}
+	if out.Upload.URL == "" || out.Upload.Fields["key"] != storage.uploadKey || out.Upload.MaxBytes != 50*1024*1024 {
+		t.Errorf("upload = %+v", out.Upload)
+	}
+	for field := range out.Upload.Fields {
 		if strings.HasPrefix(field, "x-amz-meta-") {
 			t.Errorf("upload form carries S3 metadata field %q", field)
 		}
 	}
+	expiresAt, err := time.Parse(time.RFC3339, out.Upload.ExpiresAt)
+	if err != nil || expiresAt.Before(before.Add(uploadURLExpiry).Add(-time.Second)) {
+		t.Errorf("expires_at = %q", out.Upload.ExpiresAt)
+	}
 
 	want := repositories.NewPhoto{
-		UserID: testUser, ID: out.ID, Name: "sunset.jpg", Latitude: "45.5231", Longitude: "-122.6765",
-		TakenAt: time.Unix(1714000000, 0).UTC(),
+		UserID: testUser, ID: out.Photo.ID, Name: "sunset.jpg", Latitude: 45.5231, Longitude: -122.6765,
+		TakenAt: time.Date(2024, 4, 24, 22, 13, 20, 0, time.UTC),
 	}
 	if photos.created == nil || *photos.created != want {
 		t.Errorf("created = %+v, want %+v", photos.created, want)
@@ -239,23 +277,50 @@ func TestCreateImage(t *testing.T) {
 	}
 }
 
-func TestCreateImage_InvalidInput(t *testing.T) {
-	tests := map[string]func(url.Values){
-		"missing name":       func(v url.Values) { v.Del("name") },
-		"missing latitude":   func(v url.Values) { v.Del("latitude") },
-		"bad latitude":       func(v url.Values) { v.Set("latitude", "north") },
-		"latitude too large": func(v url.Values) { v.Set("latitude", "91") },
-		"longitude too low":  func(v url.Values) { v.Set("longitude", "-180.5") },
-		"bad taken_at":       func(v url.Values) { v.Set("taken_at", "yesterday") },
-		"control character":  func(v url.Values) { v.Set("name", "a\nb") },
-		"long name":          func(v url.Values) { v.Set("name", strings.Repeat("a", maxNameLength+1)) },
+func TestCreatePhoto_ZeroCoordinatesAreValid(t *testing.T) {
+	photos := &fakePhotos{}
+	body := `{"name":"null island.jpg","latitude":0,"longitude":0,"taken_at":"2024-04-24T22:13:20Z"}`
+	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), request("POST", "/v1/photos", body))
+	if resp.StatusCode != 201 {
+		t.Fatalf("status = %d, want 201: %s", resp.StatusCode, resp.Body)
 	}
-	for name, mutate := range tests {
+	if photos.created.Latitude != 0 || photos.created.Longitude != 0 {
+		t.Errorf("created = %+v", photos.created)
+	}
+}
+
+func TestCreatePhoto_ConvertsTakenAtToUTC(t *testing.T) {
+	photos := &fakePhotos{}
+	body := `{"name":"a.jpg","latitude":1,"longitude":2,"taken_at":"2024-04-24T15:13:20-07:00"}`
+	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), request("POST", "/v1/photos", body))
+	if resp.StatusCode != 201 {
+		t.Fatalf("status = %d, want 201: %s", resp.StatusCode, resp.Body)
+	}
+	if out := decode[createPhotoOutput](t, resp); out.Photo.TakenAt != "2024-04-24T22:13:20Z" {
+		t.Errorf("taken_at = %q, want 2024-04-24T22:13:20Z", out.Photo.TakenAt)
+	}
+}
+
+func TestCreatePhoto_InvalidInput(t *testing.T) {
+	tests := map[string]string{
+		"not JSON":           `name=a.jpg`,
+		"empty body":         ``,
+		"unknown field":      `{"name":"a.jpg","latitude":1,"longitude":2,"taken_at":"2024-04-24T22:13:20Z","extra":1}`,
+		"missing name":       `{"latitude":1,"longitude":2,"taken_at":"2024-04-24T22:13:20Z"}`,
+		"blank name":         `{"name":"  ","latitude":1,"longitude":2,"taken_at":"2024-04-24T22:13:20Z"}`,
+		"control character":  `{"name":"a\nb","latitude":1,"longitude":2,"taken_at":"2024-04-24T22:13:20Z"}`,
+		"long name":          `{"name":"` + strings.Repeat("a", maxNameLength+1) + `","latitude":1,"longitude":2,"taken_at":"2024-04-24T22:13:20Z"}`,
+		"missing latitude":   `{"name":"a.jpg","longitude":2,"taken_at":"2024-04-24T22:13:20Z"}`,
+		"string latitude":    `{"name":"a.jpg","latitude":"1","longitude":2,"taken_at":"2024-04-24T22:13:20Z"}`,
+		"latitude too large": `{"name":"a.jpg","latitude":91,"longitude":2,"taken_at":"2024-04-24T22:13:20Z"}`,
+		"longitude too low":  `{"name":"a.jpg","latitude":1,"longitude":-180.5,"taken_at":"2024-04-24T22:13:20Z"}`,
+		"missing taken_at":   `{"name":"a.jpg","latitude":1,"longitude":2}`,
+		"unix taken_at":      `{"name":"a.jpg","latitude":1,"longitude":2,"taken_at":"1714000000"}`,
+	}
+	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
-			form := validForm()
-			mutate(form)
 			photos := &fakePhotos{}
-			resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), formRequest(form))
+			resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), request("POST", "/v1/photos", body))
 			if resp.StatusCode != 400 {
 				t.Errorf("status = %d, want 400", resp.StatusCode)
 			}
@@ -266,35 +331,9 @@ func TestCreateImage_InvalidInput(t *testing.T) {
 	}
 }
 
-func TestCreateImage_AcceptsCharsetInContentType(t *testing.T) {
-	req := formRequest(validForm())
-	req.Headers["content-type"] = "application/x-www-form-urlencoded;charset=UTF-8"
-	if resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), req); resp.StatusCode != 200 {
-		t.Errorf("status = %d, want 200: %s", resp.StatusCode, resp.Body)
-	}
-}
-
-func TestResponsesHaveNoCORSHeaders(t *testing.T) {
-	resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/v1/ping"})
-	if _, ok := resp.Headers["Access-Control-Allow-Origin"]; ok {
-		t.Error("response has a CORS header")
-	}
-	if resp.Headers["Cache-Control"] != "no-store" {
-		t.Errorf("Cache-Control = %q, want no-store", resp.Headers["Cache-Control"])
-	}
-}
-
-func TestCreateImage_RequiresFormBody(t *testing.T) {
-	req := formRequest(validForm())
-	req.Headers["content-type"] = "application/json"
-	if resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), req); resp.StatusCode != 400 {
-		t.Errorf("status = %d, want 400", resp.StatusCode)
-	}
-}
-
-func TestCreateImage_PresignFailureWritesNothing(t *testing.T) {
+func TestCreatePhoto_PresignFailureWritesNothing(t *testing.T) {
 	photos := &fakePhotos{}
-	resp := newTestServer(photos, &fakeStorage{uploadErr: errors.New("no credentials")}).Handle(context.Background(), formRequest(validForm()))
+	resp := newTestServer(photos, &fakeStorage{uploadErr: errors.New("no credentials")}).Handle(context.Background(), request("POST", "/v1/photos", validBody))
 	if resp.StatusCode != 500 {
 		t.Errorf("status = %d, want 500", resp.StatusCode)
 	}
@@ -303,17 +342,62 @@ func TestCreateImage_PresignFailureWritesNothing(t *testing.T) {
 	}
 }
 
-func TestCreateImage_RecordFailure(t *testing.T) {
-	resp := newTestServer(&fakePhotos{createErr: errors.New("throttled")}, &fakeStorage{}).Handle(context.Background(), formRequest(validForm()))
+func TestCreatePhoto_RecordFailure(t *testing.T) {
+	resp := newTestServer(&fakePhotos{createErr: errors.New("throttled")}, &fakeStorage{}).Handle(context.Background(), request("POST", "/v1/photos", validBody))
 	if resp.StatusCode != 500 {
 		t.Errorf("status = %d, want 500", resp.StatusCode)
 	}
 }
 
-func TestDeleteImage(t *testing.T) {
+func TestGetPhoto_Ready(t *testing.T) {
+	id := uuid.NewString()
+	photo := readyPhoto(id, 200)
+	resp := newTestServer(&fakePhotos{got: &photo}, &fakeStorage{}).Handle(context.Background(), request("GET", "/v1/photos/"+id, ""))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, resp.Body)
+	}
+	out := decode[photoOutput](t, resp)
+	if out.ID != id || out.Status != "ready" || out.URL != "https://download/"+testUser+"/"+id {
+		t.Errorf("photo = %+v", out)
+	}
+}
+
+func TestGetPhoto_PendingHasNoURL(t *testing.T) {
+	id := uuid.NewString()
+	photo := readyPhoto(id, 200)
+	photo.Status = repositories.PhotoStatusPending
+	resp := newTestServer(&fakePhotos{got: &photo}, &fakeStorage{}).Handle(context.Background(), request("GET", "/v1/photos/"+id, ""))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, resp.Body)
+	}
+	if strings.Contains(resp.Body, `"url"`) {
+		t.Errorf("pending photo has a url: %s", resp.Body)
+	}
+	if out := decode[photoOutput](t, resp); out.Status != "pending" {
+		t.Errorf("status = %q, want pending", out.Status)
+	}
+}
+
+func TestGetPhoto_NotFound(t *testing.T) {
+	srv := newTestServer(&fakePhotos{}, &fakeStorage{})
+	for _, path := range []string{"/v1/photos/" + uuid.NewString(), "/v1/photos/not-a-uuid"} {
+		if resp := srv.Handle(context.Background(), request("GET", path, "")); resp.StatusCode != 404 {
+			t.Errorf("GET %s = %d, want 404", path, resp.StatusCode)
+		}
+	}
+}
+
+func TestGetPhoto_Error(t *testing.T) {
+	resp := newTestServer(&fakePhotos{getErr: errors.New("boom")}, &fakeStorage{}).Handle(context.Background(), request("GET", "/v1/photos/"+uuid.NewString(), ""))
+	if resp.StatusCode != 500 {
+		t.Errorf("status = %d, want 500", resp.StatusCode)
+	}
+}
+
+func TestDeletePhoto(t *testing.T) {
 	id := uuid.NewString()
 	photos := &fakePhotos{found: true}
-	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), Request{Method: "DELETE", Path: "/v1/images/" + id, Headers: authHeaders})
+	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), request("DELETE", "/v1/photos/"+id, ""))
 	if resp.StatusCode != 204 || resp.Body != "" {
 		t.Fatalf("response = %d %q, want 204 with no body", resp.StatusCode, resp.Body)
 	}
@@ -325,17 +409,14 @@ func TestDeleteImage(t *testing.T) {
 	}
 }
 
-func TestDeleteImage_NotFound(t *testing.T) {
+func TestDeletePhoto_NotFound(t *testing.T) {
 	photos := &fakePhotos{found: false}
 	srv := newTestServer(photos, &fakeStorage{})
 
-	resp := srv.Handle(context.Background(), Request{Method: "DELETE", Path: "/v1/images/" + uuid.NewString(), Headers: authHeaders})
-	if resp.StatusCode != 404 {
+	if resp := srv.Handle(context.Background(), request("DELETE", "/v1/photos/"+uuid.NewString(), "")); resp.StatusCode != 404 {
 		t.Errorf("missing photo: status = %d, want 404", resp.StatusCode)
 	}
-
-	resp = srv.Handle(context.Background(), Request{Method: "DELETE", Path: "/v1/images/not-a-uuid", Headers: authHeaders})
-	if resp.StatusCode != 404 {
+	if resp := srv.Handle(context.Background(), request("DELETE", "/v1/photos/not-a-uuid", "")); resp.StatusCode != 404 {
 		t.Errorf("non-UUID id: status = %d, want 404", resp.StatusCode)
 	}
 	if len(photos.deleted) != 1 {
@@ -343,8 +424,8 @@ func TestDeleteImage_NotFound(t *testing.T) {
 	}
 }
 
-func TestDeleteImage_Error(t *testing.T) {
-	resp := newTestServer(&fakePhotos{deleteErr: errors.New("boom")}, &fakeStorage{}).Handle(context.Background(), Request{Method: "DELETE", Path: "/v1/images/" + uuid.NewString(), Headers: authHeaders})
+func TestDeletePhoto_Error(t *testing.T) {
+	resp := newTestServer(&fakePhotos{deleteErr: errors.New("boom")}, &fakeStorage{}).Handle(context.Background(), request("DELETE", "/v1/photos/"+uuid.NewString(), ""))
 	if resp.StatusCode != 500 {
 		t.Errorf("status = %d, want 500", resp.StatusCode)
 	}

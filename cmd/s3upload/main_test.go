@@ -26,6 +26,10 @@ func (f *fakePhotos) CreatePendingPhoto(context.Context, repositories.NewPhoto, 
 	return nil, errors.New("not used")
 }
 
+func (f *fakePhotos) GetPhoto(context.Context, string, string) (*repositories.Photo, error) {
+	return nil, errors.New("not used")
+}
+
 func (f *fakePhotos) MarkPhotoReady(_ context.Context, userID, photoID string) (bool, error) {
 	f.marked = append(f.marked, userID+"/"+photoID)
 	return f.found, f.err

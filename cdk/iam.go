@@ -44,6 +44,7 @@ func dynamoDBPolicyDocument(recordsTable awsdynamodb.CfnTable) map[string]interf
 				"Effect": "Allow",
 				"Action": []interface{}{
 					"dynamodb:PutItem",
+					"dynamodb:GetItem",
 					"dynamodb:UpdateItem",
 					"dynamodb:DeleteItem",
 					"dynamodb:Query",

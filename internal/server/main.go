@@ -14,7 +14,8 @@ import (
 // it through geo-journal-web's CloudFront distribution at /api/v1/..., which strips /api.
 const (
 	apiPrefix    = "/v1"
-	imagesPrefix = apiPrefix + "/images/"
+	photosPath   = apiPrefix + "/photos"
+	photosPrefix = photosPath + "/"
 )
 
 type Request struct {
@@ -34,9 +35,10 @@ type Response struct {
 type Server interface {
 	Handle(ctx context.Context, req Request) Response
 	Ping() Response
-	ListImages(ctx context.Context, req Request) Response
-	CreateImage(ctx context.Context, req Request) Response
-	DeleteImage(ctx context.Context, req Request, imageID string) Response
+	ListPhotos(ctx context.Context, req Request) Response
+	CreatePhoto(ctx context.Context, req Request) Response
+	GetPhoto(ctx context.Context, req Request, photoID string) Response
+	DeletePhoto(ctx context.Context, req Request, photoID string) Response
 }
 
 type ServerImpl struct {
@@ -55,29 +57,38 @@ func (s *ServerImpl) Handle(ctx context.Context, req Request) Response {
 	switch req.Path {
 	case apiPrefix + "/ping":
 		if method != "GET" {
-			return errorResponse(405, errors.New("method not allowed"))
+			return methodNotAllowed("GET")
 		}
 		return s.Ping()
-	case apiPrefix + "/images":
-		if method != "GET" {
-			return errorResponse(405, errors.New("method not allowed"))
+	case photosPath:
+		switch method {
+		case "GET":
+			return s.ListPhotos(ctx, req)
+		case "POST":
+			return s.CreatePhoto(ctx, req)
+		default:
+			return methodNotAllowed("GET, POST")
 		}
-		return s.ListImages(ctx, req)
-	case apiPrefix + "/presign":
-		if method != "POST" {
-			return errorResponse(405, errors.New("method not allowed"))
-		}
-		return s.CreateImage(ctx, req)
 	}
 
-	if imageID, ok := strings.CutPrefix(req.Path, imagesPrefix); ok && !strings.Contains(imageID, "/") {
-		if method != "DELETE" {
-			return errorResponse(405, errors.New("method not allowed"))
+	if photoID, ok := strings.CutPrefix(req.Path, photosPrefix); ok && photoID != "" && !strings.Contains(photoID, "/") {
+		switch method {
+		case "GET":
+			return s.GetPhoto(ctx, req, photoID)
+		case "DELETE":
+			return s.DeletePhoto(ctx, req, photoID)
+		default:
+			return methodNotAllowed("GET, DELETE")
 		}
-		return s.DeleteImage(ctx, req, imageID)
 	}
 
 	return errorResponse(404, errors.New("route not found"))
+}
+
+func methodNotAllowed(allowed string) Response {
+	resp := errorResponse(405, errors.New("method not allowed"))
+	resp.Headers["Allow"] = allowed
+	return resp
 }
 
 // header returns the named request header, matching its name case-insensitively. HTTP API

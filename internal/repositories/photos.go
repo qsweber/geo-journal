@@ -32,8 +32,8 @@ type Photo struct {
 	ID        string      `dynamodbav:"id"`
 	UserID    string      `dynamodbav:"user_id"`
 	Name      string      `dynamodbav:"name"`
-	Latitude  string      `dynamodbav:"latitude"`
-	Longitude string      `dynamodbav:"longitude"`
+	Latitude  float64     `dynamodbav:"latitude"`
+	Longitude float64     `dynamodbav:"longitude"`
 	TakenAt   int64       `dynamodbav:"taken_at"`
 	S3Key     string      `dynamodbav:"s3_key"`
 	Status    PhotoStatus `dynamodbav:"status"`
@@ -63,8 +63,8 @@ type NewPhoto struct {
 	UserID    string
 	ID        string
 	Name      string
-	Latitude  string
-	Longitude string
+	Latitude  float64
+	Longitude float64
 	TakenAt   time.Time
 }
 
@@ -75,6 +75,9 @@ type PhotosRepository interface {
 	// MarkPhotoReady sets the photo's status to READY and clears its TTL. It returns false if
 	// the photo doesn't exist (it expired or was deleted before its upload landed).
 	MarkPhotoReady(ctx context.Context, userID, photoID string) (bool, error)
+	// GetPhoto returns the user's photo with the given id, whatever its status, or nil if it
+	// doesn't exist.
+	GetPhoto(ctx context.Context, userID, photoID string) (*Photo, error)
 	// ListReadyPhotos returns the user's READY photos.
 	ListReadyPhotos(ctx context.Context, userID string) ([]Photo, error)
 	// DeletePhoto deletes the photo's record, and returns false if it doesn't exist. The S3
@@ -155,6 +158,25 @@ func (r *PhotosRepositoryImpl) MarkPhotoReady(ctx context.Context, userID, photo
 		return false, err
 	}
 	return true, nil
+}
+
+func (r *PhotosRepositoryImpl) GetPhoto(ctx context.Context, userID, photoID string) (*Photo, error) {
+	out, err := r.client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(r.tableName),
+		Key:       photoKey(userID, photoID),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out.Item == nil {
+		return nil, nil
+	}
+
+	var photo Photo
+	if err := attributevalue.UnmarshalMap(out.Item, &photo); err != nil {
+		return nil, err
+	}
+	return &photo, nil
 }
 
 func (r *PhotosRepositoryImpl) ListReadyPhotos(ctx context.Context, userID string) ([]Photo, error) {

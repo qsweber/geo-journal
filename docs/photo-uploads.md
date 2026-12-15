@@ -18,7 +18,7 @@ two rules:
 
 | Component | Defined in | Role |
 | --- | --- | --- |
-| API Lambda | `cmd/apigateway`, `internal/server` | Signs upload forms, writes `PENDING` records, lists `READY` records, deletes records. |
+| API Lambda | `cmd/apigateway`, `internal/server` | Signs upload forms, writes `PENDING` records, reads and lists records, deletes records. |
 | Records table | `cdk/dynamo.go`, `internal/repositories` | Photo records at `pk = USER#<sub>`, `sk = PHOTO#<id>`. TTL on `ttl`; its stream carries new and old images. |
 | Upload bucket | `cdk/s3.go`, `internal/clients` | Photo bytes at `<sub>/<id>`. Notifies the S3 upload Lambda of every created object. |
 | S3 upload Lambda | `cmd/s3upload`, `cdk/s3upload.go` | Marks the photo `READY` and clears its TTL, or deletes the object if the record is gone. |
@@ -35,10 +35,10 @@ sequenceDiagram
     participant S3 as Upload bucket
     participant U as S3 upload Lambda
 
-    B->>API: POST /v1/presign (name, latitude, longitude, taken_at)
+    B->>API: POST /v1/photos {name, latitude, longitude, taken_at}
     API->>API: Sign a POST form for <sub>/<id> (local signing, no network call)
     API->>D: PutItem PHOTO#<id>: metadata, status PENDING, ttl = now + 24h
-    API-->>B: {id, url, data}
+    API-->>B: 201 {photo (pending), upload {url, fields}}
     B->>S3: POST the form and the file
     S3-->>B: 204
     Note over S3,U: Asynchronous
@@ -48,6 +48,11 @@ sequenceDiagram
         D-->>U: OK: the photo is now listed
     else Record is gone (expired or deleted)
         U->>S3: DeleteObject <sub>/<id>
+    end
+    Note over B,API: Meanwhile the browser polls until the photo is ready
+    loop Until status is ready
+        B->>API: GET /v1/photos/<id>
+        API-->>B: {status: pending | ready, url once ready}
     end
 ```
 
@@ -62,7 +67,7 @@ sequenceDiagram
     participant SL as Stream Lambda
     participant S3 as Upload bucket
 
-    B->>API: DELETE /v1/images/<id>
+    B->>API: DELETE /v1/photos/<id>
     API->>D: DeleteItem PHOTO#<id>, if it exists
     API-->>B: 204 (or 404 if there was no record)
     Note over D,SL: Asynchronous

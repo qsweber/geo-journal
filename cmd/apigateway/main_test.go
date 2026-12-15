@@ -39,7 +39,7 @@ func TestHandler_ConvertsRequestAndResponse(t *testing.T) {
 	var logs bytes.Buffer
 	handler := newHandler(srv, slog.New(slog.NewJSONHandler(&logs, nil)))
 
-	request := httpRequest("POST", "/v1/presign")
+	request := httpRequest("POST", "/v1/photos")
 	request.Headers = map[string]string{"authorization": "Bearer secret-token"}
 	request.Body = base64.StdEncoding.EncodeToString([]byte("name=a.jpg"))
 	request.IsBase64Encoded = true
@@ -49,7 +49,7 @@ func TestHandler_ConvertsRequestAndResponse(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if srv.got.Method != "POST" || srv.got.Path != "/v1/presign" || srv.got.Body != "name=a.jpg" {
+	if srv.got.Method != "POST" || srv.got.Path != "/v1/photos" || srv.got.Body != "name=a.jpg" {
 		t.Errorf("server got %+v", srv.got)
 	}
 	if srv.got.Headers["authorization"] != "Bearer secret-token" {
@@ -63,7 +63,7 @@ func TestHandler_ConvertsRequestAndResponse(t *testing.T) {
 	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
 		t.Fatalf("log line is not JSON: %q", logs.String())
 	}
-	if line["path"] != "/v1/presign" || line["status"] != float64(201) || line["requestId"] != "req-1" {
+	if line["path"] != "/v1/photos" || line["status"] != float64(201) || line["requestId"] != "req-1" {
 		t.Errorf("log line = %v", line)
 	}
 	if strings.Contains(logs.String(), "secret-token") || strings.Contains(logs.String(), "a.jpg") {
@@ -75,7 +75,7 @@ func TestHandler_RejectsInvalidBase64(t *testing.T) {
 	srv := &recordingServer{}
 	handler := newHandler(srv, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
 
-	request := httpRequest("POST", "/v1/presign")
+	request := httpRequest("POST", "/v1/photos")
 	request.Body = "%%%"
 	request.IsBase64Encoded = true
 

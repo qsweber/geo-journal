@@ -28,8 +28,8 @@ func photoItem(userID, photoID string) map[string]types.AttributeValue {
 		"id":                  &types.AttributeValueMemberS{Value: photoID},
 		"user_id":             &types.AttributeValueMemberS{Value: userID},
 		"name":                &types.AttributeValueMemberS{Value: "sunset.jpg"},
-		"latitude":            &types.AttributeValueMemberS{Value: "45.5"},
-		"longitude":           &types.AttributeValueMemberS{Value: "-122.6"},
+		"latitude":            &types.AttributeValueMemberN{Value: "45.5"},
+		"longitude":           &types.AttributeValueMemberN{Value: "-122.6"},
 		"taken_at":            &types.AttributeValueMemberN{Value: "1714000000"},
 		"s3_key":              &types.AttributeValueMemberS{Value: PhotoS3Key(userID, photoID)},
 		"status":              &types.AttributeValueMemberS{Value: "READY"},
@@ -69,8 +69,8 @@ func TestCreatePendingPhoto(t *testing.T) {
 		UserID:    "user-1",
 		ID:        "photo-1",
 		Name:      "sunset.jpg",
-		Latitude:  "45.5",
-		Longitude: "-122.6",
+		Latitude:  45.5,
+		Longitude: -122.6,
 		TakenAt:   time.Unix(1714000000, 0),
 	}, expiresAt)
 	if err != nil {
@@ -83,12 +83,18 @@ func TestCreatePendingPhoto(t *testing.T) {
 	}
 	assertPhotoKey(t, input.Item, "user-1", "photo-1")
 	for name, want := range map[string]string{
-		"id": "photo-1", "user_id": "user-1", "name": "sunset.jpg", "latitude": "45.5",
-		"longitude": "-122.6", "s3_key": "user-1/photo-1", "status": "PENDING",
+		"id": "photo-1", "user_id": "user-1", "name": "sunset.jpg", "s3_key": "user-1/photo-1", "status": "PENDING",
 	} {
 		if got := stringValue(t, input.Item, name); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
+	}
+	// Coordinates are numbers, so they can be compared and filtered on.
+	if got := numberValue(t, input.Item, "latitude"); got != "45.5" {
+		t.Errorf("latitude = %q, want 45.5", got)
+	}
+	if got := numberValue(t, input.Item, "longitude"); got != "-122.6" {
+		t.Errorf("longitude = %q, want -122.6", got)
 	}
 	if got := numberValue(t, input.Item, "taken_at"); got != "1714000000" {
 		t.Errorf("taken_at = %q, want 1714000000", got)
@@ -109,6 +115,46 @@ func TestCreatePendingPhoto_PropagatesErrors(t *testing.T) {
 	repo := NewPhotosRepository(testTable, &fakeDynamoDB{putErr: wantErr})
 
 	if _, err := repo.CreatePendingPhoto(context.Background(), NewPhoto{UserID: "u", ID: "p"}, time.Now()); !errors.Is(err, wantErr) {
+		t.Errorf("error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestGetPhoto(t *testing.T) {
+	client := &fakeDynamoDB{getOutput: &dynamodb.GetItemOutput{Item: photoItem("user-1", "photo-1")}}
+	repo := NewPhotosRepository(testTable, client)
+
+	photo, err := repo.GetPhoto(context.Background(), "user-1", "photo-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertPhotoKey(t, client.getInput.Key, "user-1", "photo-1")
+	if aws.ToString(client.getInput.TableName) != testTable {
+		t.Errorf("TableName = %q, want %q", aws.ToString(client.getInput.TableName), testTable)
+	}
+	want := Photo{
+		PK: "USER#user-1", SK: "PHOTO#photo-1", ID: "photo-1", UserID: "user-1", Name: "sunset.jpg",
+		Latitude: 45.5, Longitude: -122.6, TakenAt: 1714000000, S3Key: "user-1/photo-1",
+		Status: PhotoStatusReady, CreatedAt: 1700000000000,
+	}
+	if photo == nil || *photo != want {
+		t.Errorf("photo = %+v, want %+v", photo, want)
+	}
+}
+
+func TestGetPhoto_NotFound(t *testing.T) {
+	repo := NewPhotosRepository(testTable, &fakeDynamoDB{getOutput: &dynamodb.GetItemOutput{}})
+
+	photo, err := repo.GetPhoto(context.Background(), "user-1", "missing")
+	if err != nil || photo != nil {
+		t.Errorf("GetPhoto = %+v, %v; want nil, nil", photo, err)
+	}
+}
+
+func TestGetPhoto_PropagatesErrors(t *testing.T) {
+	wantErr := errors.New("boom")
+	repo := NewPhotosRepository(testTable, &fakeDynamoDB{getErr: wantErr})
+
+	if _, err := repo.GetPhoto(context.Background(), "u", "p"); !errors.Is(err, wantErr) {
 		t.Errorf("error = %v, want %v", err, wantErr)
 	}
 }
