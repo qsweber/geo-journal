@@ -1,12 +1,16 @@
 # Geo Journal API
 
-Base URL depends on environment. All endpoints are prefixed with `/api/v0`.
+All endpoints are under `/v1`. The API is served at its default execute-api endpoint (the stack's
+`ApiURL` output), and browsers reach it through geo-journal-web's CloudFront distribution at
+`https://{site}/api/v1/...` (`geojournal.quinnweber.com` in prod, `geojournal-dev.quinnweber.com`
+in dev), which strips the `/api` prefix. It has no CORS configuration, so browsers must call it on
+the site's own origin. Paths outside `/v1/` get a 404 from API Gateway.
 
-All responses have the following headers:
+JSON responses have the following headers:
 
 ```
 Content-Type: application/json
-Access-Control-Allow-Origin: *
+Cache-Control: no-store
 ```
 
 ---
@@ -25,7 +29,7 @@ The token is obtained from Cognito after the user signs in. The API validates th
 
 ## Endpoints
 
-### `GET /api/v0/status`
+### `GET /v1/ping`
 
 Health check. No authentication required.
 
@@ -40,10 +44,10 @@ Health check. No authentication required.
 
 ---
 
-### `GET /api/v0/images`
+### `GET /v1/images`
 
 Returns the authenticated user's uploaded images, newest `taken_at` first. Only images whose
-upload has been confirmed are listed: an image created with `POST /api/v0/presign` appears once
+upload has been confirmed are listed: an image created with `POST /v1/presign` appears once
 its file has landed in S3, usually within a second or two of the upload finishing.
 
 **Headers**
@@ -84,7 +88,7 @@ its file has landed in S3, usually within a second or two of the upload finishin
 
 ---
 
-### `POST /api/v0/presign`
+### `POST /v1/presign`
 
 Records a new image's metadata and returns a presigned S3 POST form that lets the client upload
 the image's file directly to S3. The S3 object holds only the file; every piece of metadata is
@@ -145,10 +149,10 @@ never uploaded, the image is never listed and its record is removed automaticall
 
 ---
 
-### `DELETE /api/v0/images/{imageID}`
+### `DELETE /v1/images/{imageID}`
 
 Deletes an image uploaded by the authenticated user. The image disappears from
-`GET /api/v0/images` immediately; its S3 file is deleted asynchronously shortly after.
+`GET /v1/images` immediately; its S3 file is deleted asynchronously shortly after.
 
 **Headers**
 
@@ -174,11 +178,7 @@ Deletes an image uploaded by the authenticated user. The image disappears from
 
 ## Error Responses
 
-Error responses have a JSON body describing the error:
-
-```json
-{ "error": "route not found" }
-```
+Error responses have a JSON body, `{"error": "<message>"}`, and one of these status codes:
 
 | Status | Meaning                                         |
 |--------|-------------------------------------------------|

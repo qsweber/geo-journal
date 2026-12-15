@@ -97,7 +97,7 @@ var authHeaders = map[string]string{"Authorization": "Bearer token"}
 func formRequest(values url.Values) Request {
 	return Request{
 		Method:  "POST",
-		Path:    "/api/v0/presign",
+		Path:    "/v1/presign",
 		Headers: map[string]string{"authorization": "Bearer token", "content-type": "application/x-www-form-urlencoded"},
 		Body:    values.Encode(),
 	}
@@ -121,12 +121,12 @@ func decode[T any](t *testing.T, resp Response) T {
 	return out
 }
 
-func TestStatus(t *testing.T) {
-	resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/api/v0/status"})
+func TestPing(t *testing.T) {
+	resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/v1/ping"})
 	if resp.StatusCode != 200 {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	if out := decode[statusOutput](t, resp); out.Text != "ok" {
+	if out := decode[pingOutput](t, resp); out.Text != "ok" {
 		t.Errorf("text = %q, want ok", out.Text)
 	}
 }
@@ -136,12 +136,12 @@ func TestRouting(t *testing.T) {
 		method, path string
 		want         int
 	}{
-		{"POST", "/api/v0/status", 405},
-		{"POST", "/api/v0/images", 405},
-		{"GET", "/api/v0/presign", 405},
-		{"GET", "/api/v0/images/" + uuid.NewString(), 405},
-		{"DELETE", "/api/v0/images/a/b", 404},
-		{"GET", "/api/v0/unknown", 404},
+		{"POST", "/v1/ping", 405},
+		{"POST", "/v1/images", 405},
+		{"GET", "/v1/presign", 405},
+		{"GET", "/v1/images/" + uuid.NewString(), 405},
+		{"DELETE", "/v1/images/a/b", 404},
+		{"GET", "/v1/unknown", 404},
 	}
 	for _, tt := range tests {
 		resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), Request{Method: tt.method, Path: tt.path, Headers: authHeaders})
@@ -158,10 +158,10 @@ func TestProtectedRoutesRequireAuth(t *testing.T) {
 		CognitoVerifier: fakeVerifier{err: errors.New("bad token")},
 	})
 	for _, req := range []Request{
-		{Method: "GET", Path: "/api/v0/images", Headers: authHeaders},
+		{Method: "GET", Path: "/v1/images", Headers: authHeaders},
 		formRequest(validForm()),
-		{Method: "DELETE", Path: "/api/v0/images/" + uuid.NewString(), Headers: authHeaders},
-		{Method: "GET", Path: "/api/v0/images"},
+		{Method: "DELETE", Path: "/v1/images/" + uuid.NewString(), Headers: authHeaders},
+		{Method: "GET", Path: "/v1/images"},
 	} {
 		if resp := srv.Handle(context.Background(), req); resp.StatusCode != 401 {
 			t.Errorf("%s %s = %d, want 401", req.Method, req.Path, resp.StatusCode)
@@ -174,7 +174,7 @@ func TestListImages(t *testing.T) {
 		{ID: "old", Name: "a.jpg", Latitude: "1", Longitude: "2", TakenAt: 100, S3Key: testUser + "/old"},
 		{ID: "new", Name: "b.jpg", Latitude: "3", Longitude: "4", TakenAt: 200, S3Key: testUser + "/new"},
 	}}
-	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/api/v0/images", Headers: authHeaders})
+	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/v1/images", Headers: authHeaders})
 	if resp.StatusCode != 200 {
 		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, resp.Body)
 	}
@@ -195,7 +195,7 @@ func TestListImages(t *testing.T) {
 }
 
 func TestListImages_EmptyIsArray(t *testing.T) {
-	resp := newTestServer(&fakePhotos{listed: []repositories.Photo{}}, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/api/v0/images", Headers: authHeaders})
+	resp := newTestServer(&fakePhotos{listed: []repositories.Photo{}}, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/v1/images", Headers: authHeaders})
 	if resp.Body != `{"images":[]}` {
 		t.Errorf("body = %s", resp.Body)
 	}
@@ -266,6 +266,24 @@ func TestCreateImage_InvalidInput(t *testing.T) {
 	}
 }
 
+func TestCreateImage_AcceptsCharsetInContentType(t *testing.T) {
+	req := formRequest(validForm())
+	req.Headers["content-type"] = "application/x-www-form-urlencoded;charset=UTF-8"
+	if resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), req); resp.StatusCode != 200 {
+		t.Errorf("status = %d, want 200: %s", resp.StatusCode, resp.Body)
+	}
+}
+
+func TestResponsesHaveNoCORSHeaders(t *testing.T) {
+	resp := newTestServer(&fakePhotos{}, &fakeStorage{}).Handle(context.Background(), Request{Method: "GET", Path: "/v1/ping"})
+	if _, ok := resp.Headers["Access-Control-Allow-Origin"]; ok {
+		t.Error("response has a CORS header")
+	}
+	if resp.Headers["Cache-Control"] != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", resp.Headers["Cache-Control"])
+	}
+}
+
 func TestCreateImage_RequiresFormBody(t *testing.T) {
 	req := formRequest(validForm())
 	req.Headers["content-type"] = "application/json"
@@ -295,7 +313,7 @@ func TestCreateImage_RecordFailure(t *testing.T) {
 func TestDeleteImage(t *testing.T) {
 	id := uuid.NewString()
 	photos := &fakePhotos{found: true}
-	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), Request{Method: "DELETE", Path: "/api/v0/images/" + id, Headers: authHeaders})
+	resp := newTestServer(photos, &fakeStorage{}).Handle(context.Background(), Request{Method: "DELETE", Path: "/v1/images/" + id, Headers: authHeaders})
 	if resp.StatusCode != 204 || resp.Body != "" {
 		t.Fatalf("response = %d %q, want 204 with no body", resp.StatusCode, resp.Body)
 	}
@@ -311,12 +329,12 @@ func TestDeleteImage_NotFound(t *testing.T) {
 	photos := &fakePhotos{found: false}
 	srv := newTestServer(photos, &fakeStorage{})
 
-	resp := srv.Handle(context.Background(), Request{Method: "DELETE", Path: "/api/v0/images/" + uuid.NewString(), Headers: authHeaders})
+	resp := srv.Handle(context.Background(), Request{Method: "DELETE", Path: "/v1/images/" + uuid.NewString(), Headers: authHeaders})
 	if resp.StatusCode != 404 {
 		t.Errorf("missing photo: status = %d, want 404", resp.StatusCode)
 	}
 
-	resp = srv.Handle(context.Background(), Request{Method: "DELETE", Path: "/api/v0/images/not-a-uuid", Headers: authHeaders})
+	resp = srv.Handle(context.Background(), Request{Method: "DELETE", Path: "/v1/images/not-a-uuid", Headers: authHeaders})
 	if resp.StatusCode != 404 {
 		t.Errorf("non-UUID id: status = %d, want 404", resp.StatusCode)
 	}
@@ -326,7 +344,7 @@ func TestDeleteImage_NotFound(t *testing.T) {
 }
 
 func TestDeleteImage_Error(t *testing.T) {
-	resp := newTestServer(&fakePhotos{deleteErr: errors.New("boom")}, &fakeStorage{}).Handle(context.Background(), Request{Method: "DELETE", Path: "/api/v0/images/" + uuid.NewString(), Headers: authHeaders})
+	resp := newTestServer(&fakePhotos{deleteErr: errors.New("boom")}, &fakeStorage{}).Handle(context.Background(), Request{Method: "DELETE", Path: "/v1/images/" + uuid.NewString(), Headers: authHeaders})
 	if resp.StatusCode != 500 {
 		t.Errorf("status = %d, want 500", resp.StatusCode)
 	}

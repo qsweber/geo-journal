@@ -1,19 +1,23 @@
 # Geo Journal API
 
-This repository follows the layout of [go-template](https://github.com/qsweber/go-template):
+![CI](https://github.com/qsweber/geo-journal/actions/workflows/production.yml/badge.svg)
 
-- `cmd/apigateway`: the API Lambda (REST API proxy events)
+The backend for [geo-journal-web](https://github.com/qsweber/geo-journal-web), which serves it at
+`https://geojournal.quinnweber.com/api/v1/...` (dev: `https://geojournal-dev.quinnweber.com/api/v1/...`).
+See [API.md](./API.md) for the endpoints and [docs/photo-uploads.md](docs/photo-uploads.md) for how
+an upload moves through the system.
+
+The layout follows [go-template](https://github.com/qsweber/go-template):
+
+- `cmd/apigateway`: the API Lambda (HTTP API, payload format 2.0)
 - `cmd/postconfirmation`: the Cognito post-confirmation trigger, which creates each new user's `USER` record
 - `cmd/s3upload`: notified by the upload bucket when an object is created; marks the photo `READY`
 - `cmd/dynamostream`: consumes the records table's stream; deletes the S3 object of every removed photo
 - `cmd/api`: a local HTTP server for development
 - `internal/server`: routing, authentication and the API handlers
-- `internal/repositories`: DynamoDB access for the single `<stack>-records` table
+- `internal/repositories`: DynamoDB access for the single `geo-journal-{stage}-records` table
 - `internal/clients`: S3 presigning and deletes
 - `cdk`: AWS CDK (Go) infrastructure
-
-See [API.md](API.md) for the endpoints and [docs/photo-uploads.md](docs/photo-uploads.md) for how
-an upload moves through the system.
 
 ## Data model
 
@@ -30,14 +34,8 @@ and points at the object through `s3_key`.
 
 ## Prerequisites
 
-1. Go 1.24+
-2. (Optional, for deployment) Node.js 20+, the AWS CDK CLI, and AWS credentials
-
-## Tests
-
-```bash
-make test
-```
+1. Go 1.25.8+
+2. (Optional, for deployment) Node.js 22+ and AWS credentials
 
 ## Run The API Locally
 
@@ -52,13 +50,11 @@ RECORDS_TABLE=geo-journal-dev-records UPLOAD_BUCKET=geo-journal-dev-uploads go r
 ```
 
 The server listens on port 8080. Protected routes still require an `Authorization: Bearer <token>`
-header, but any token value is accepted.
-
-Photos uploaded locally only become `READY` (and listed) if the bucket's S3 upload Lambda is
-deployed, since that is what confirms an upload.
+header, but any token value is accepted. Photos uploaded locally only become `READY` (and listed)
+if the bucket's S3 upload Lambda is deployed, since that is what confirms an upload.
 
 ```bash
-curl -i http://localhost:8080/api/v0/status
+curl -i http://localhost:8080/v1/ping
 ```
 
 ```bash
@@ -66,22 +62,29 @@ curl -i -X POST \
 	-H "Authorization: Bearer local" \
 	-H "Content-Type: application/x-www-form-urlencoded" \
 	--data "latitude=45.12&longitude=-122.64&taken_at=1714000000&name=my-photo.jpg" \
-	http://localhost:8080/api/v0/presign
+	http://localhost:8080/v1/presign
 ```
 
 ```bash
-curl -i -H "Authorization: Bearer local" http://localhost:8080/api/v0/images
+curl -i -H "Authorization: Bearer local" http://localhost:8080/v1/images
 ```
 
 ## Lambda Auth Behavior
 
-The API Lambda verifies Cognito ID tokens when these environment variables are set:
+The API Lambda verifies tokens against the Cognito user pool named by these environment
+variables, which the stack sets:
 
-- COGNITO_REGION
 - COGNITO_USER_POOL_ID
 - COGNITO_CLIENT_ID
 
-If configuration is missing, authentication is disabled and protected routes answer `401`.
+The pool's region is the function's own (`AWS_REGION`, set by the Lambda runtime). If any of these
+is missing, the function fails to start, so every request errors, including `/v1/ping`.
+
+## Tests
+
+```bash
+make test
+```
 
 ## Build Lambda Artifacts
 
@@ -90,47 +93,49 @@ make build-lambdas
 ```
 
 This produces `handler.zip`, `stream.zip`, `postconfirmation.zip` and `s3upload.zip`, which the
-CDK app packages.
+CDK app deploys as assets.
 
-## Deploy With CDK
+## Infrastructure
 
-The `cdk/` directory is a standalone Go module containing a CDK app that defines two stacks,
-`geo-journal-dev` and `geo-journal-prod`, each targeting `us-west-2`. It also owns the Cognito
-user pool/client and SES domain identity used for authentication - the paired
-[geo-journal-web](https://github.com/qsweber/geo-journal-web) frontend just consumes the
-resulting pool ID/client ID as config.
+The `cdk/` directory is a standalone Go module containing a CDK app with two stacks,
+`geo-journal-dev` and `geo-journal-prod` (account `120356305272`, `us-west-2`). Each has:
 
-1. Install the pinned CDK CLI (only needed once):
+- the API Lambda (`geo-journal-{stage}-apigateway-function`) and the role it shares with the
+  post-confirmation and S3 upload Lambdas;
+- an API Gateway HTTP API (`$default` stage, auto-deploy). Only `ANY /v1/{proxy+}` reaches the
+  Lambda. It has no custom domain: the stack outputs its base URL as `ApiURL`, and
+  geo-journal-web's CloudFront distribution sends `/api/*` to it. If the API is ever replaced,
+  update `apiHostname` in geo-journal-web's `cdk/config/{dev,prod}.json`;
+- the records table (`geo-journal-{stage}-records`, retained if removed from the stack), with a
+  TTL on `ttl` and a stream consumed by `geo-journal-{stage}-dynamodb-stream-function`;
+- the upload bucket (`geo-journal-{stage}-uploads`), which notifies
+  `geo-journal-{stage}-s3-upload-function` of every created object;
+- the Cognito user pool and app client geo-journal-web signs in with (retained if removed from the
+  stack), with `geo-journal-{stage}-cognito-post-confirmation-function` as its post-confirmation
+  trigger. Cognito sends verification email from `geojournal-no-reply@quinnweber.com`
+  (dev: `geojournal-dev-no-reply@quinnweber.com`) through the `quinnweber.com` SES identity, which
+  is owned by the `dns` stack in [qsweber/infrastructure](https://github.com/qsweber/infrastructure);
+- log groups with 30-day retention: `/geo-journal-{stage}/api-access` and one per function under
+  `/geo-journal-{stage}/`.
 
-```bash
-cd cdk && npm install
-```
-
-2. One-time per AWS account/region, bootstrap the CDK toolkit:
-
-```bash
-npx cdk bootstrap aws://<account-id>/us-west-2
-```
-
-3. Build the Lambda artifacts (from the repo root) so the CDK app has something to package:
+To work with it locally:
 
 ```bash
 make build-lambdas
-```
-
-4. Review and deploy a stack:
-
-```bash
 cd cdk
+npm install
 npx cdk diff geo-journal-dev        # or geo-journal-prod
 npx cdk deploy geo-journal-dev
 ```
 
-5. Tear down when done:
+## CI/CD
 
-```bash
-npx cdk destroy geo-journal-dev
-```
+`.github/workflows/ci.yml` checks formatting, vets, tests and builds the Lambda zips, synthesizes
+both stacks, then deploys and calls `${ApiURL}/ping`.
 
-Note: the Cognito user pool/client, SES domain identity/Route53 records and the records table are
-deployed with a `RETAIN` removal policy, so `cdk destroy` will leave them in place.
+- Pull requests to `main` deploy `geo-journal-dev`; merges to `main` deploy `geo-journal-prod`.
+- Deploys to one environment never overlap: each workflow is in a `deploy-dev` / `deploy-prod`
+  concurrency group with `cancel-in-progress: false`.
+- Workflows assume the `github-actions-deploy` IAM role via GitHub OIDC (defined in
+  [qsweber/infrastructure](https://github.com/qsweber/infrastructure)), so no AWS secrets are
+  stored. The deploy job uses the `dev` and `prod` GitHub environments.

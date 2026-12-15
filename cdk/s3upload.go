@@ -20,6 +20,8 @@ type S3UploadResources struct {
 // created. It marks the photo READY, or deletes the object if its photo record is gone. The
 // bucket's notification configuration (in createUploadBucketResources) points at it.
 func createS3UploadResources(scope constructs.Construct, projectStackName string, cfg EnvConfig, role awsiam.CfnRole, recordsTable awsdynamodb.CfnTable) *S3UploadResources {
+	bucketName := uploadBucketName(projectStackName)
+
 	asset := awss3assets.NewAsset(scope, jsii.String("S3UploadFunctionAsset"), &awss3assets.AssetProps{
 		Path: jsii.String("../s3upload.zip"),
 	})
@@ -37,7 +39,7 @@ func createS3UploadResources(scope constructs.Construct, projectStackName string
 		Environment: &awslambda.CfnFunction_EnvironmentProperty{
 			Variables: map[string]*string{
 				"RECORDS_TABLE": recordsTable.Ref(),
-				"UPLOAD_BUCKET": jsii.String(cfg.UploadBucketName),
+				"UPLOAD_BUCKET": jsii.String(bucketName),
 			},
 		},
 	})
@@ -50,7 +52,7 @@ func createS3UploadResources(scope constructs.Construct, projectStackName string
 		FunctionName:  function.Ref(),
 		Principal:     jsii.String("s3.amazonaws.com"),
 		SourceAccount: jsii.String(cfg.Account),
-		SourceArn:     jsii.String(fmt.Sprintf("arn:aws:s3:::%s", cfg.UploadBucketName)),
+		SourceArn:     jsii.String(fmt.Sprintf("arn:aws:s3:::%s", bucketName)),
 	})
 
 	return &S3UploadResources{

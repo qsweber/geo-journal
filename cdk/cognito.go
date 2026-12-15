@@ -4,7 +4,6 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscognito"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslambda"
-	"github.com/aws/aws-cdk-go/awscdk/v2/awsses"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -14,22 +13,20 @@ type CognitoResources struct {
 	UserPoolClient awscognito.CfnUserPoolClient
 }
 
-// createCognitoResources relocates the Cognito user pool + client that were originally created
-// by the geo-journal-web frontend's Pulumi stack. They're named after the frontend's domain
-// (not this backend's), since that's what they were created as and must match for `cdk import`.
-//
-// The post-confirmation trigger creates each new user's USER record in the records table.
-func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdentity awsses.CfnEmailIdentity, postConfirmationFunction awslambda.CfnFunction) *CognitoResources {
-	domain := cfg.FrontendDomainName
-
+// createCognitoResources builds the user pool and the app client geo-journal-web signs in with.
+// Both are retained: deleting the pool would delete every account. The post-confirmation trigger
+// creates each new user's USER record in the records table.
+func createCognitoResources(scope constructs.Construct, projectStackName string, cfg EnvConfig, postConfirmationFunction awslambda.CfnFunction) *CognitoResources {
+	// The domain's SES identity belongs to the dns stack in qsweber/infrastructure. Cognito sends
+	// through it with its service-linked role, so this stack needs no SES permissions.
 	sesSourceArn := awscdk.Stack_Of(scope).FormatArn(&awscdk.ArnComponents{
 		Service:      jsii.String("ses"),
 		Resource:     jsii.String("identity"),
-		ResourceName: jsii.String(domain),
+		ResourceName: jsii.String(cfg.EmailDomain),
 	})
 
 	userPool := awscognito.NewCfnUserPool(scope, jsii.String("UserPool"), &awscognito.CfnUserPoolProps{
-		UserPoolName: jsii.String(domain + "-user-pool"),
+		UserPoolName: jsii.String(projectStackName + "-user-pool"),
 		AccountRecoverySetting: &awscognito.CfnUserPool_AccountRecoverySettingProperty{
 			RecoveryMechanisms: []interface{}{
 				&awscognito.CfnUserPool_RecoveryOptionProperty{
@@ -42,7 +39,7 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 		DeletionProtection:     jsii.String("INACTIVE"),
 		EmailConfiguration: &awscognito.CfnUserPool_EmailConfigurationProperty{
 			EmailSendingAccount: jsii.String("DEVELOPER"),
-			From:                jsii.String("\"" + domain + "\" <no-reply@" + domain + ">"),
+			From:                jsii.String(cfg.EmailFrom),
 			SourceArn:           sesSourceArn,
 		},
 		LambdaConfig: &awscognito.CfnUserPool_LambdaConfigProperty{
@@ -67,15 +64,14 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 		VerificationMessageTemplate: &awscognito.CfnUserPool_VerificationMessageTemplateProperty{
 			DefaultEmailOption: jsii.String("CONFIRM_WITH_CODE"),
 			EmailMessage:       jsii.String("Your verification code is {####}"),
-			EmailSubject:       jsii.String("Verify your email with " + domain),
+			EmailSubject:       jsii.String("Verify your email with Geo Journal"),
 		},
 		// Lets users register and sign in with a passkey as an alternative to a
-		// password, on top of the existing PASSWORD first factor above.
+		// password, on top of the PASSWORD first factor above.
 		WebAuthnFactorConfiguration: jsii.String("SINGLE_FACTOR"),
-		WebAuthnRelyingPartyId:      jsii.String(domain),
+		WebAuthnRelyingPartyId:      jsii.String(cfg.SiteDomain),
 		WebAuthnUserVerification:    jsii.String("preferred"),
 	})
-	userPool.AddDependency(sesIdentity)
 	userPool.ApplyRemovalPolicy(awscdk.RemovalPolicy_RETAIN, nil)
 
 	awslambda.NewCfnPermission(scope, jsii.String("PostConfirmationPermission"), &awslambda.CfnPermissionProps{
@@ -99,7 +95,7 @@ func createCognitoResources(scope constructs.Construct, cfg EnvConfig, sesIdenti
 			"ALLOW_USER_AUTH",
 		),
 		IdTokenValidity:            jsii.Number(60),
-		ClientName:                 jsii.String(domain + "-user-pool-client"),
+		ClientName:                 jsii.String(projectStackName + "-user-pool-client"),
 		PreventUserExistenceErrors: jsii.String("ENABLED"),
 		ReadAttributes: jsii.Strings(
 			"email",

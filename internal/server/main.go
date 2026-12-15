@@ -10,8 +10,10 @@ import (
 	"github.com/qsweber/geo-journal/internal/auth"
 )
 
+// Every route is under /v1. API Gateway only forwards /v1/... to the Lambda, and browsers reach
+// it through geo-journal-web's CloudFront distribution at /api/v1/..., which strips /api.
 const (
-	apiPrefix    = "/api/v0"
+	apiPrefix    = "/v1"
 	imagesPrefix = apiPrefix + "/images/"
 )
 
@@ -31,7 +33,7 @@ type Response struct {
 
 type Server interface {
 	Handle(ctx context.Context, req Request) Response
-	Status() Response
+	Ping() Response
 	ListImages(ctx context.Context, req Request) Response
 	CreateImage(ctx context.Context, req Request) Response
 	DeleteImage(ctx context.Context, req Request, imageID string) Response
@@ -51,11 +53,11 @@ func (s *ServerImpl) Handle(ctx context.Context, req Request) Response {
 	method := strings.ToUpper(req.Method)
 
 	switch req.Path {
-	case apiPrefix + "/status":
+	case apiPrefix + "/ping":
 		if method != "GET" {
 			return errorResponse(405, errors.New("method not allowed"))
 		}
-		return s.Status()
+		return s.Ping()
 	case apiPrefix + "/images":
 		if method != "GET" {
 			return errorResponse(405, errors.New("method not allowed"))
@@ -78,8 +80,8 @@ func (s *ServerImpl) Handle(ctx context.Context, req Request) Response {
 	return errorResponse(404, errors.New("route not found"))
 }
 
-// header returns the named request header, matching its name case-insensitively: REST API
-// events keep the client's casing, while HTTP/2 clients send lowercase names.
+// header returns the named request header, matching its name case-insensitively. HTTP API
+// events lowercase header names; the local server keeps the client's casing.
 func header(req Request, name string) string {
 	for key, value := range req.Headers {
 		if strings.EqualFold(key, name) {
@@ -111,12 +113,11 @@ func (s *ServerImpl) authenticateRequest(ctx context.Context, req Request) (*aut
 	return claims, nil
 }
 
-// corsHeaders are set on every response. The REST API proxies OPTIONS preflights to the
-// Lambda too, which answers them in cmd/apigateway.
-func corsHeaders() map[string]string {
+// baseHeaders are set on every response. There are no CORS headers: browsers call the API on the
+// site's own origin, through geo-journal-web's CloudFront distribution.
+func baseHeaders() map[string]string {
 	return map[string]string{
-		"Access-Control-Allow-Origin": "*",
-		"Cache-Control":               "no-store",
+		"Cache-Control": "no-store",
 	}
 }
 
@@ -125,13 +126,13 @@ func jsonResponse(statusCode int, payload any) Response {
 	if err != nil {
 		return errorResponse(500, err)
 	}
-	headers := corsHeaders()
+	headers := baseHeaders()
 	headers["Content-Type"] = "application/json"
 	return Response{StatusCode: statusCode, Body: string(body), Headers: headers}
 }
 
 func noContentResponse() Response {
-	return Response{StatusCode: 204, Headers: corsHeaders()}
+	return Response{StatusCode: 204, Headers: baseHeaders()}
 }
 
 func errorResponse(statusCode int, err error) Response {
@@ -139,7 +140,7 @@ func errorResponse(statusCode int, err error) Response {
 	if marshalErr != nil {
 		body = []byte(`{"error":"failed to marshal error response"}`)
 	}
-	headers := corsHeaders()
+	headers := baseHeaders()
 	headers["Content-Type"] = "application/json"
 	return Response{StatusCode: statusCode, Body: string(body), Headers: headers}
 }

@@ -55,15 +55,15 @@ func dynamoDBPolicyDocument(recordsTable awsdynamodb.CfnTable) map[string]interf
 }
 
 // createBaseRole builds the Lambda execution role shared by the API, the Cognito
-// post-confirmation trigger and the S3 upload Lambda. CloudFormation has no standalone
-// "attached role policy" resource for inline policies - they are just entries in the Role's
-// own Policies property - so the inline policies are embedded directly on the CfnRole here.
+// post-confirmation trigger and the S3 upload Lambda: it writes logs, uses the records table and
+// the upload bucket. CloudFormation has no standalone resource for an inline policy, so each is
+// an entry in the role's own Policies property.
 //
 // S3 access: PutObject backs the presigned upload forms the API signs, GetObject the presigned
 // download URLs, and DeleteObject lets the S3 upload Lambda remove objects with no record.
-func createBaseRole(scope constructs.Construct, projectStackName string, cfg EnvConfig, recordsTable awsdynamodb.CfnTable) awsiam.CfnRole {
-	role := awsiam.NewCfnRole(scope, jsii.String("TaskExecRole"), &awsiam.CfnRoleProps{
-		RoleName:                 jsii.String(cfg.TaskExecRoleName),
+func createBaseRole(scope constructs.Construct, projectStackName string, recordsTable awsdynamodb.CfnTable) awsiam.CfnRole {
+	return awsiam.NewCfnRole(scope, jsii.String("TaskExecRole"), &awsiam.CfnRoleProps{
+		RoleName:                 jsii.String(projectStackName + "-task-exec-role"),
 		AssumeRolePolicyDocument: assumeRolePolicyDocument,
 		Policies: []interface{}{
 			&awsiam.CfnRole_PolicyProperty{
@@ -72,7 +72,7 @@ func createBaseRole(scope constructs.Construct, projectStackName string, cfg Env
 			},
 			&awsiam.CfnRole_PolicyProperty{
 				PolicyName:     jsii.String(projectStackName + "-lambda-s3-policy"),
-				PolicyDocument: uploadBucketPolicyDocument(cfg, "s3:PutObject", "s3:GetObject", "s3:DeleteObject"),
+				PolicyDocument: uploadBucketPolicyDocument(projectStackName, "s3:PutObject", "s3:GetObject", "s3:DeleteObject"),
 			},
 			&awsiam.CfnRole_PolicyProperty{
 				PolicyName:     jsii.String(projectStackName + "-dynamodb-policy"),
@@ -80,6 +80,4 @@ func createBaseRole(scope constructs.Construct, projectStackName string, cfg Env
 			},
 		},
 	})
-
-	return role
 }

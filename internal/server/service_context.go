@@ -31,11 +31,12 @@ type ServiceContext struct {
 func NewServiceContext(ctx context.Context) (ServiceContext, error) {
 	var sc ServiceContext
 
-	// Initialize Cognito verifier (optional — auth disabled if config is absent)
+	// Initialize the Cognito verifier. It is optional here so the local server can run without
+	// Cognito; the Lambda entrypoint refuses to start without it.
 	cognitoConfig, err := auth.GetCognitoConfig()
 	if err != nil {
 		log.Printf("Warning: Failed to load Cognito config: %v", err)
-		log.Printf("Authentication will be disabled. Set COGNITO_REGION, COGNITO_USER_POOL_ID, and COGNITO_CLIENT_ID to enable.")
+		log.Printf("Authentication will be disabled. Set AWS_REGION, COGNITO_USER_POOL_ID, and COGNITO_CLIENT_ID to enable.")
 	} else {
 		sc.CognitoVerifier = auth.NewCognitoVerifier(cognitoConfig)
 		log.Printf("Cognito authentication enabled for region: %s", cognitoConfig.Region)

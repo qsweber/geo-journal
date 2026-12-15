@@ -5,11 +5,12 @@ import (
 	"os"
 )
 
-// GetCognitoConfig loads Cognito configuration from environment variables
+// GetCognitoConfig loads Cognito configuration from environment variables. The user pool is in
+// the function's own region, AWS_REGION, which the Lambda runtime sets.
 func GetCognitoConfig() (CognitoConfig, error) {
-	region := os.Getenv("COGNITO_REGION")
+	region := os.Getenv("AWS_REGION")
 	if region == "" {
-		return CognitoConfig{}, fmt.Errorf("COGNITO_REGION environment variable is required")
+		return CognitoConfig{}, fmt.Errorf("AWS_REGION environment variable is required")
 	}
 
 	userPoolID := os.Getenv("COGNITO_USER_POOL_ID")

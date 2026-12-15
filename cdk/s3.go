@@ -13,12 +13,19 @@ type S3Resources struct {
 	UploadBucket awss3.CfnBucket
 }
 
+// uploadBucketName is the upload bucket's name. Other resources use it rather than a reference
+// to the bucket, because the bucket's notification configuration depends on the S3 upload Lambda
+// and its permission, which need the name first.
+func uploadBucketName(projectStackName string) string {
+	return projectStackName + "-uploads"
+}
+
 // createUploadBucketResources creates the bucket that holds photo bytes. It holds no
 // metadata: each object's DynamoDB record (pk USER#<sub>, sk PHOTO#<id>) points at it, by
 // its key <sub>/<id>. Every created object notifies the S3 upload Lambda.
-func createUploadBucketResources(scope constructs.Construct, cfg EnvConfig, uploadResources *S3UploadResources) *S3Resources {
+func createUploadBucketResources(scope constructs.Construct, projectStackName string, cfg EnvConfig, uploadResources *S3UploadResources) *S3Resources {
 	bucket := awss3.NewCfnBucket(scope, jsii.String("UploadBucket"), &awss3.CfnBucketProps{
-		BucketName: jsii.String(cfg.UploadBucketName),
+		BucketName: jsii.String(uploadBucketName(projectStackName)),
 		PublicAccessBlockConfiguration: &awss3.CfnBucket_PublicAccessBlockConfigurationProperty{
 			BlockPublicAcls:       jsii.Bool(true),
 			BlockPublicPolicy:     jsii.Bool(true),
@@ -46,7 +53,7 @@ func createUploadBucketResources(scope constructs.Construct, cfg EnvConfig, uplo
 }
 
 // uploadBucketPolicyDocument allows the given actions on the upload bucket's objects.
-func uploadBucketPolicyDocument(cfg EnvConfig, actions ...string) map[string]interface{} {
+func uploadBucketPolicyDocument(projectStackName string, actions ...string) map[string]interface{} {
 	actionList := make([]interface{}, 0, len(actions))
 	for _, action := range actions {
 		actionList = append(actionList, action)
@@ -57,7 +64,7 @@ func uploadBucketPolicyDocument(cfg EnvConfig, actions ...string) map[string]int
 			map[string]interface{}{
 				"Effect":   "Allow",
 				"Action":   actionList,
-				"Resource": fmt.Sprintf("arn:aws:s3:::%s/*", cfg.UploadBucketName),
+				"Resource": fmt.Sprintf("arn:aws:s3:::%s/*", uploadBucketName(projectStackName)),
 			},
 		},
 	}

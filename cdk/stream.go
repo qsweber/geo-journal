@@ -11,7 +11,7 @@ import (
 
 // createDynamoDBStreamResources creates the stream Lambda, which logs new USER records and
 // deletes the S3 object of every removed PHOTO# record.
-func createDynamoDBStreamResources(scope constructs.Construct, projectStackName string, cfg EnvConfig, recordsTable awsdynamodb.CfnTable) {
+func createDynamoDBStreamResources(scope constructs.Construct, projectStackName string, recordsTable awsdynamodb.CfnTable) {
 	streamPolicyDocument := map[string]interface{}{
 		"Version": "2012-10-17",
 		"Statement": []interface{}{
@@ -49,7 +49,7 @@ func createDynamoDBStreamResources(scope constructs.Construct, projectStackName 
 			},
 			&awsiam.CfnRole_PolicyProperty{
 				PolicyName:     jsii.String(projectStackName + "-dynamodb-stream-s3-policy"),
-				PolicyDocument: uploadBucketPolicyDocument(cfg, "s3:DeleteObject"),
+				PolicyDocument: uploadBucketPolicyDocument(projectStackName, "s3:DeleteObject"),
 			},
 		},
 	})
@@ -70,7 +70,7 @@ func createDynamoDBStreamResources(scope constructs.Construct, projectStackName 
 		},
 		Environment: &awslambda.CfnFunction_EnvironmentProperty{
 			Variables: map[string]*string{
-				"UPLOAD_BUCKET": jsii.String(cfg.UploadBucketName),
+				"UPLOAD_BUCKET": jsii.String(uploadBucketName(projectStackName)),
 			},
 		},
 	})

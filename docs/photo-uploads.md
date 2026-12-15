@@ -35,7 +35,7 @@ sequenceDiagram
     participant S3 as Upload bucket
     participant U as S3 upload Lambda
 
-    B->>API: POST /api/v0/presign (name, latitude, longitude, taken_at)
+    B->>API: POST /v1/presign (name, latitude, longitude, taken_at)
     API->>API: Sign a POST form for <sub>/<id> (local signing, no network call)
     API->>D: PutItem PHOTO#<id>: metadata, status PENDING, ttl = now + 24h
     API-->>B: {id, url, data}
@@ -62,7 +62,7 @@ sequenceDiagram
     participant SL as Stream Lambda
     participant S3 as Upload bucket
 
-    B->>API: DELETE /api/v0/images/<id>
+    B->>API: DELETE /v1/images/<id>
     API->>D: DeleteItem PHOTO#<id>, if it exists
     API-->>B: 204 (or 404 if there was no record)
     Note over D,SL: Asynchronous
