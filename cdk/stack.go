@@ -13,13 +13,21 @@ func NewGeoJournalStack(scope constructs.Construct, id string, cfg EnvConfig, pr
 
 	projectStackName := "geo-journal-" + cfg.Env
 
-	s3Resources := createUploadBucketResources(stack, projectStackName, cfg)
+	dynamoResources := createDynamoDBResources(stack, projectStackName)
 
-	role := createBaseRole(stack, projectStackName, s3Resources.S3PolicyDocument)
+	role := createBaseRole(stack, projectStackName, dynamoResources.RecordsTable)
 
-	cognitoResources := createCognitoResources(stack, projectStackName, cfg)
+	createDynamoDBStreamResources(stack, projectStackName, dynamoResources.RecordsTable)
 
-	apigatewayResources := createAPIGatewayResources(stack, projectStackName, cfg, role, s3Resources, cognitoResources)
+	s3UploadResources := createS3UploadResources(stack, projectStackName, cfg, role, dynamoResources.RecordsTable)
+
+	s3Resources := createUploadBucketResources(stack, projectStackName, cfg, s3UploadResources)
+
+	postConfirmationFunction := createPostConfirmationFunction(stack, projectStackName, role, dynamoResources.RecordsTable)
+
+	cognitoResources := createCognitoResources(stack, projectStackName, cfg, postConfirmationFunction)
+
+	apigatewayResources := createAPIGatewayResources(stack, projectStackName, cfg, role, s3Resources, dynamoResources, cognitoResources)
 
 	// The API is served only at its default execute-api endpoint. The front end
 	// (qsweber/geo-journal-web) proxies /api/* to it through its CloudFront distribution; its
@@ -28,6 +36,9 @@ func NewGeoJournalStack(scope constructs.Construct, id string, cfg EnvConfig, pr
 
 	awscdk.NewCfnOutput(stack, jsii.String("LambdaName"), &awscdk.CfnOutputProps{
 		Value: apigatewayResources.Function.FunctionName(),
+	})
+	awscdk.NewCfnOutput(stack, jsii.String("RecordsTableName"), &awscdk.CfnOutputProps{
+		Value: dynamoResources.RecordsTable.Ref(),
 	})
 	awscdk.NewCfnOutput(stack, jsii.String("UploadBucketOutput"), &awscdk.CfnOutputProps{
 		Value: s3Resources.UploadBucket.Ref(),

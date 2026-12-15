@@ -58,6 +58,7 @@ func createAPIGatewayResources(
 	cfg EnvConfig,
 	role awsiam.CfnRole,
 	s3Resources *S3Resources,
+	dynamoResources *DynamoDBResources,
 	cognitoResources *CognitoResources,
 ) *APIGatewayResources {
 	asset := awss3assets.NewAsset(scope, jsii.String("APIGatewayFunctionAsset"), &awss3assets.AssetProps{
@@ -76,9 +77,10 @@ func createAPIGatewayResources(
 		},
 		Environment: &awslambda.CfnFunction_EnvironmentProperty{
 			Variables: map[string]*string{
-				"GEO_JOURNAL_UPLOAD_BUCKET": s3Resources.UploadBucket.Ref(),
-				"COGNITO_USER_POOL_ID":      cognitoResources.UserPool.AttrUserPoolId(),
-				"COGNITO_CLIENT_ID":         cognitoResources.UserPoolClient.AttrClientId(),
+				"RECORDS_TABLE":        dynamoResources.RecordsTable.Ref(),
+				"UPLOAD_BUCKET":        s3Resources.UploadBucket.Ref(),
+				"COGNITO_USER_POOL_ID": cognitoResources.UserPool.AttrUserPoolId(),
+				"COGNITO_CLIENT_ID":    cognitoResources.UserPoolClient.AttrClientId(),
 			},
 		},
 		ReservedConcurrentExecutions: jsii.Number(apiReservedConcurrency),
