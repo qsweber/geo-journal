@@ -52,7 +52,20 @@ Every `/v1/photos` route requires authentication and only ever sees the caller's
   "taken_at": "2024-04-24T22:13:20Z",
   "created_at": "2024-04-25T08:00:00Z",
   "status": "ready",
-  "url": "https://geo-journal-prod-uploads.s3.us-west-2.amazonaws.com/..."
+  "url": "https://geo-journal-prod-uploads.s3.us-west-2.amazonaws.com/...",
+  "location": {
+    "status": "ok",
+    "continent": "NA",
+    "country": "US",
+    "country_name": "United States of America",
+    "ne_country": "USA",
+    "subdivision": "US-OR",
+    "subdivision_name": "Oregon",
+    "ne_subdivision": "USA-3525",
+    "county": "41051",
+    "county_name": "Multnomah",
+    "distance_km": 0
+  }
 }
 ```
 
@@ -66,6 +79,27 @@ Every `/v1/photos` route requires authentication and only ever sees the caller's
 | `created_at` | string | When the photo was created through the API, RFC 3339 in UTC                 |
 | `status`     | string | `pending` until the photo's file has been uploaded, then `ready`            |
 | `url`        | string | Ready photos only: a presigned URL to download the file, valid for 1 hour   |
+| `location`   | object | Ready photos only: where the photo was taken (below). Missing on a ready photo uploaded before locations were stored, until it is backfilled |
+
+#### The location object
+
+A photo's location is worked out once, when it becomes ready, from its latitude and longitude and
+[Natural Earth](https://www.naturalearthdata.com/)'s 1:10m boundaries. Fields that don't apply,
+or that have no code, are left out. See [docs/photo-locations.md](docs/photo-locations.md).
+
+| Field              | Type   | Description                                                                                       |
+|--------------------|--------|---------------------------------------------------------------------------------------------------|
+| `status`           | string | `ok`, or `no_match` if the point is more than 10 km from every country (e.g. at sea, or at 0,0); a `no_match` location has no other fields but `distance_km` |
+| `continent`        | string | `AF`, `AN`, `AS`, `EU`, `NA`, `OC` or `SA`. Each country is on one continent (Russia: `EU`, Turkey: `AS`) |
+| `country`          | string | ISO 3166-1 alpha-2 code, e.g. `US`. Missing for the few places with none, such as Northern Cyprus |
+| `country_name`     | string | English name, e.g. `United States of America`                                                    |
+| `ne_country`       | string | Natural Earth's `ADM0_A3` code, e.g. `USA`; always set when `status` is `ok`                      |
+| `subdivision`      | string | ISO 3166-2 code of the state or province, e.g. `US-OR`. Missing where Natural Earth has none      |
+| `subdivision_name` | string | e.g. `Oregon`                                                                                     |
+| `ne_subdivision`   | string | Natural Earth's `adm1_code`, e.g. `USA-3525`; set whenever a state or province was found          |
+| `county`           | string | US counties (and Puerto Rico municipios) only: 5-digit FIPS code, e.g. `41051`                    |
+| `county_name`      | string | e.g. `Multnomah`                                                                                  |
+| `distance_km`      | number | How far outside the region's boundary the point is, if it was placed in the nearest region within 10 km (e.g. a photo taken on a pier); `0` if inside |
 
 ---
 

@@ -13,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/qsweber/geo-journal/internal/clients"
+	"github.com/qsweber/geo-journal/internal/geo"
+	"github.com/qsweber/geo-journal/internal/geo/geodata"
 	"github.com/qsweber/geo-journal/internal/repositories"
 )
 
@@ -21,15 +23,21 @@ type ObjectDeleter interface {
 	DeleteObject(ctx context.Context, key string) error
 }
 
+// Locator is the part of geo.Locator this Lambda uses.
+type Locator interface {
+	Locate(lat, lng float64) geo.Location
+}
+
 type uploadHandler func(ctx context.Context, event events.S3Event) error
 
-// newHandler returns the upload bucket's ObjectCreated consumer. It marks the photo whose
-// object just landed as READY. If the photo's record is gone (it expired, or the user deleted
-// it, before the upload finished), nothing points at the object any more, so it is deleted.
+// newHandler returns the upload bucket's ObjectCreated consumer. It looks up where the photo
+// whose object just landed was taken, and marks it READY with that location. If the photo's
+// record is gone (it expired, or the user deleted it, before the upload finished), nothing
+// points at the object any more, so it is deleted.
 //
 // Errors are returned so Lambda retries the asynchronous invocation. If every retry fails the
 // record stays PENDING until its TTL expires, and the stream Lambda then deletes the object.
-func newHandler(photos repositories.PhotosRepository, storage ObjectDeleter) uploadHandler {
+func newHandler(photos repositories.PhotosRepository, storage ObjectDeleter, locator Locator) uploadHandler {
 	return func(ctx context.Context, event events.S3Event) error {
 		for _, record := range event.Records {
 			// Keys in S3 event notifications are URL-encoded.
@@ -45,13 +53,23 @@ func newHandler(photos repositories.PhotosRepository, storage ObjectDeleter) upl
 				continue
 			}
 
-			found, err := photos.MarkPhotoReady(ctx, userID, photoID)
+			photo, err := photos.GetPhoto(ctx, userID, photoID)
 			if err != nil {
-				return fmt.Errorf("mark photo %s ready: %w", key, err)
+				return fmt.Errorf("get photo %s: %w", key, err)
 			}
-			if found {
-				log.Printf("photo ready: key=%s", key)
-				continue
+			if photo != nil {
+				location := locator.Locate(photo.Latitude, photo.Longitude)
+				// The record can still disappear between the read and this conditional write;
+				// then it isn't found, and the object is deleted below.
+				found, err := photos.MarkPhotoReady(ctx, userID, photoID, location)
+				if err != nil {
+					return fmt.Errorf("mark photo %s ready: %w", key, err)
+				}
+				if found {
+					log.Printf("photo ready: key=%s location=%s country=%s subdivision=%s",
+						key, location.Status, location.Country, location.Subdivision)
+					continue
+				}
 			}
 
 			if err := storage.DeleteObject(ctx, key); err != nil {
@@ -78,8 +96,14 @@ func main() {
 		log.Fatalf("Failed to load AWS config: %v", err)
 	}
 
+	locator, err := geo.NewLocator(geodata.Boundaries)
+	if err != nil {
+		log.Fatalf("Failed to load boundary data: %v", err)
+	}
+
 	lambda.Start(newHandler(
 		repositories.NewPhotosRepository(tableName, dynamodb.NewFromConfig(cfg)),
 		clients.NewS3PhotoStorage(bucket, s3.NewFromConfig(cfg)),
+		locator,
 	))
 }

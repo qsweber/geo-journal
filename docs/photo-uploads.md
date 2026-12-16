@@ -21,7 +21,7 @@ two rules:
 | API Lambda | `cmd/apigateway`, `internal/server` | Signs upload forms, writes `PENDING` records, reads and lists records, deletes records. |
 | Records table | `cdk/dynamo.go`, `internal/repositories` | Photo records at `pk = USER#<sub>`, `sk = PHOTO#<id>`. TTL on `ttl`; its stream carries new and old images. |
 | Upload bucket | `cdk/s3.go`, `internal/clients` | Photo bytes at `<sub>/<id>`. Notifies the S3 upload Lambda of every created object. |
-| S3 upload Lambda | `cmd/s3upload`, `cdk/s3upload.go` | Marks the photo `READY` and clears its TTL, or deletes the object if the record is gone. |
+| S3 upload Lambda | `cmd/s3upload`, `cdk/s3upload.go` | Looks up where the photo was taken and marks it `READY` with that location, clearing its TTL, or deletes the object if the record is gone. See [photo-locations.md](photo-locations.md). |
 | Stream Lambda | `cmd/dynamostream`, `cdk/stream.go` | Filtered to `REMOVE` of `PHOTO#` records (and `INSERT` of `USER` records). Deletes the removed photo's object. |
 
 ## Uploading
@@ -43,10 +43,12 @@ sequenceDiagram
     S3-->>B: 204
     Note over S3,U: Asynchronous
     S3->>U: ObjectCreated <sub>/<id>
-    U->>D: UpdateItem SET status = READY REMOVE ttl, if the record exists
+    U->>D: GetItem PHOTO#<id>
     alt Record exists
+        U->>U: Look up the location of its latitude and longitude (local, no network call)
+        U->>D: UpdateItem SET status = READY, location REMOVE ttl, if the record exists
         D-->>U: OK: the photo is now listed
-    else Record is gone (expired or deleted)
+    else Record is gone (expired or deleted), at either step
         U->>S3: DeleteObject <sub>/<id>
     end
     Note over B,API: Meanwhile the browser polls until the photo is ready

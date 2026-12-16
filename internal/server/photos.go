@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/qsweber/geo-journal/internal/geo"
 	"github.com/qsweber/geo-journal/internal/repositories"
 )
 
@@ -28,6 +29,42 @@ type photoOutput struct {
 	Status string `json:"status"`
 	// URL is a presigned download URL, set only on ready photos.
 	URL string `json:"url,omitempty"`
+	// Location is where the photo was taken, set once it is ready.
+	Location *locationOutput `json:"location,omitempty"`
+}
+
+// locationOutput is the public representation of a photo's location; see geo.Location.
+type locationOutput struct {
+	Status          string  `json:"status"`
+	Continent       string  `json:"continent,omitempty"`
+	Country         string  `json:"country,omitempty"`
+	CountryName     string  `json:"country_name,omitempty"`
+	NECountry       string  `json:"ne_country,omitempty"`
+	Subdivision     string  `json:"subdivision,omitempty"`
+	SubdivisionName string  `json:"subdivision_name,omitempty"`
+	NESubdivision   string  `json:"ne_subdivision,omitempty"`
+	County          string  `json:"county,omitempty"`
+	CountyName      string  `json:"county_name,omitempty"`
+	DistanceKm      float64 `json:"distance_km"`
+}
+
+func newLocationOutput(location *geo.Location) *locationOutput {
+	if location == nil {
+		return nil
+	}
+	return &locationOutput{
+		Status:          string(location.Status),
+		Continent:       location.Continent,
+		Country:         location.Country,
+		CountryName:     location.CountryName,
+		NECountry:       location.NECountry,
+		Subdivision:     location.Subdivision,
+		SubdivisionName: location.SubdivisionName,
+		NESubdivision:   location.NESubdivision,
+		County:          location.County,
+		CountyName:      location.CountyName,
+		DistanceKm:      location.DistanceKm,
+	}
 }
 
 type photosOutput struct {
@@ -45,6 +82,7 @@ func (s *ServerImpl) newPhotoOutput(ctx context.Context, photo repositories.Phot
 		TakenAt:   time.Unix(photo.TakenAt, 0).UTC().Format(time.RFC3339),
 		CreatedAt: time.UnixMilli(photo.CreatedAt).UTC().Format(time.RFC3339),
 		Status:    strings.ToLower(string(photo.Status)),
+		Location:  newLocationOutput(photo.Location),
 	}
 	if photo.Status == repositories.PhotoStatusReady {
 		url, err := s.serviceContext.PhotoStorage.PresignDownload(ctx, photo.S3Key, downloadURLExpiry)
