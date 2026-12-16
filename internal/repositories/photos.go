@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/qsweber/geo-journal/internal/geo"
 )
 
 const PhotoSortKeyPrefix = "PHOTO#"
@@ -39,6 +40,9 @@ type Photo struct {
 	Status    PhotoStatus `dynamodbav:"status"`
 	CreatedAt int64       `dynamodbav:"created_at"`
 	TTL       int64       `dynamodbav:"ttl,omitempty"`
+	// Location is where the photo was taken, set when it becomes READY. Nil on a pending photo,
+	// and on a ready one from before locations were stored until it is backfilled.
+	Location *geo.Location `dynamodbav:"location,omitempty"`
 }
 
 func PhotoSortKey(photoID string) string {
@@ -72,9 +76,13 @@ type PhotosRepository interface {
 	// CreatePendingPhoto writes the photo's metadata with status PENDING, expiring at expiresAt
 	// unless MarkPhotoReady is called first.
 	CreatePendingPhoto(ctx context.Context, photo NewPhoto, expiresAt time.Time) (*Photo, error)
-	// MarkPhotoReady sets the photo's status to READY and clears its TTL. It returns false if
-	// the photo doesn't exist (it expired or was deleted before its upload landed).
-	MarkPhotoReady(ctx context.Context, userID, photoID string) (bool, error)
+	// MarkPhotoReady sets the photo's status to READY and its location, and clears its TTL. It
+	// returns false if the photo doesn't exist (it expired or was deleted before its upload
+	// landed).
+	MarkPhotoReady(ctx context.Context, userID, photoID string, location geo.Location) (bool, error)
+	// SetPhotoLocation replaces the photo's location, and returns false if the photo doesn't
+	// exist.
+	SetPhotoLocation(ctx context.Context, userID, photoID string, location geo.Location) (bool, error)
 	// GetPhoto returns the user's photo with the given id, whatever its status, or nil if it
 	// doesn't exist.
 	GetPhoto(ctx context.Context, userID, photoID string) (*Photo, error)
@@ -83,6 +91,9 @@ type PhotosRepository interface {
 	// DeletePhoto deletes the photo's record, and returns false if it doesn't exist. The S3
 	// object is deleted asynchronously by the stream Lambda.
 	DeletePhoto(ctx context.Context, userID, photoID string) (bool, error)
+	// ScanPhotos calls visit with every user's photos, whatever their status, a page at a
+	// time. It reads the whole table, so it is for maintenance jobs, not requests.
+	ScanPhotos(ctx context.Context, visit func([]Photo) error) error
 }
 
 type PhotosRepositoryImpl struct {
@@ -139,16 +150,43 @@ func (r *PhotosRepositoryImpl) CreatePendingPhoto(ctx context.Context, newPhoto 
 	return &photo, nil
 }
 
-func (r *PhotosRepositoryImpl) MarkPhotoReady(ctx context.Context, userID, photoID string) (bool, error) {
-	_, err := r.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:                aws.String(r.tableName),
-		Key:                      photoKey(userID, photoID),
-		ConditionExpression:      aws.String("attribute_exists(" + PartitionKeyAttribute + ")"),
-		UpdateExpression:         aws.String("SET #status = :ready REMOVE #ttl"),
-		ExpressionAttributeNames: map[string]string{"#status": "status", "#ttl": TTLAttribute},
-		ExpressionAttributeValues: map[string]types.AttributeValue{
+func (r *PhotosRepositoryImpl) MarkPhotoReady(ctx context.Context, userID, photoID string, location geo.Location) (bool, error) {
+	return r.updateExistingPhoto(ctx, userID, photoID, location,
+		"SET #status = :ready, #location = :location REMOVE #ttl",
+		map[string]string{"#status": "status", "#ttl": TTLAttribute},
+		map[string]types.AttributeValue{
 			":ready": &types.AttributeValueMemberS{Value: string(PhotoStatusReady)},
-		},
+		})
+}
+
+func (r *PhotosRepositoryImpl) SetPhotoLocation(ctx context.Context, userID, photoID string, location geo.Location) (bool, error) {
+	return r.updateExistingPhoto(ctx, userID, photoID, location, "SET #location = :location", nil, nil)
+}
+
+// updateExistingPhoto applies an update that sets the photo's location, only if the photo
+// exists, and returns false if it doesn't.
+func (r *PhotosRepositoryImpl) updateExistingPhoto(ctx context.Context, userID, photoID string, location geo.Location,
+	update string, names map[string]string, values map[string]types.AttributeValue) (bool, error) {
+	locationValue, err := attributevalue.Marshal(location)
+	if err != nil {
+		return false, err
+	}
+	if names == nil {
+		names = map[string]string{}
+	}
+	if values == nil {
+		values = map[string]types.AttributeValue{}
+	}
+	names["#location"] = "location"
+	values[":location"] = locationValue
+
+	_, err = r.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 aws.String(r.tableName),
+		Key:                       photoKey(userID, photoID),
+		ConditionExpression:       aws.String("attribute_exists(" + PartitionKeyAttribute + ")"),
+		UpdateExpression:          aws.String(update),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: values,
 	})
 	var conditionFailed *types.ConditionalCheckFailedException
 	if errors.As(err, &conditionFailed) {
@@ -230,4 +268,37 @@ func (r *PhotosRepositoryImpl) DeletePhoto(ctx context.Context, userID, photoID 
 		return false, err
 	}
 	return true, nil
+}
+
+func (r *PhotosRepositoryImpl) ScanPhotos(ctx context.Context, visit func([]Photo) error) error {
+	var startKey map[string]types.AttributeValue
+	for {
+		out, err := r.client.Scan(ctx, &dynamodb.ScanInput{
+			TableName:                aws.String(r.tableName),
+			FilterExpression:         aws.String("begins_with(#sk, :photo)"),
+			ExpressionAttributeNames: map[string]string{"#sk": SortKeyAttribute},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":photo": &types.AttributeValueMemberS{Value: PhotoSortKeyPrefix},
+			},
+			ExclusiveStartKey: startKey,
+		})
+		if err != nil {
+			return err
+		}
+
+		var page []Photo
+		if err := attributevalue.UnmarshalListOfMaps(out.Items, &page); err != nil {
+			return err
+		}
+		if len(page) > 0 {
+			if err := visit(page); err != nil {
+				return err
+			}
+		}
+
+		if len(out.LastEvaluatedKey) == 0 {
+			return nil
+		}
+		startKey = out.LastEvaluatedKey
+	}
 }

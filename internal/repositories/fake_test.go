@@ -24,6 +24,9 @@ type fakeDynamoDB struct {
 	queryInputs  []*dynamodb.QueryInput
 	queryOutputs []*dynamodb.QueryOutput
 	queryErr     error
+	scanInputs   []*dynamodb.ScanInput
+	scanOutputs  []*dynamodb.ScanOutput
+	scanErr      error
 }
 
 func (f *fakeDynamoDB) PutItem(_ context.Context, params *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
@@ -65,6 +68,16 @@ func (f *fakeDynamoDB) Query(_ context.Context, params *dynamodb.QueryInput, _ .
 	}
 	out := f.queryOutputs[0]
 	f.queryOutputs = f.queryOutputs[1:]
+	return out, nil
+}
+
+func (f *fakeDynamoDB) Scan(_ context.Context, params *dynamodb.ScanInput, _ ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+	f.scanInputs = append(f.scanInputs, params)
+	if f.scanErr != nil {
+		return nil, f.scanErr
+	}
+	out := f.scanOutputs[0]
+	f.scanOutputs = f.scanOutputs[1:]
 	return out, nil
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/qsweber/geo-journal/internal/auth"
+	"github.com/qsweber/geo-journal/internal/geo"
 	"github.com/qsweber/geo-journal/internal/repositories"
 )
 
@@ -59,8 +60,16 @@ func (f *fakePhotos) GetPhoto(_ context.Context, userID, photoID string) (*repos
 	return f.got, f.getErr
 }
 
-func (f *fakePhotos) MarkPhotoReady(context.Context, string, string) (bool, error) {
+func (f *fakePhotos) MarkPhotoReady(context.Context, string, string, geo.Location) (bool, error) {
 	return false, errors.New("not used by the API")
+}
+
+func (f *fakePhotos) SetPhotoLocation(context.Context, string, string, geo.Location) (bool, error) {
+	return false, errors.New("not used by the API")
+}
+
+func (f *fakePhotos) ScanPhotos(context.Context, func([]repositories.Photo) error) error {
+	return errors.New("not used by the API")
 }
 
 func (f *fakePhotos) ListReadyPhotos(_ context.Context, userID string) ([]repositories.Photo, error) {
@@ -359,6 +368,41 @@ func TestGetPhoto_Ready(t *testing.T) {
 	out := decode[photoOutput](t, resp)
 	if out.ID != id || out.Status != "ready" || out.URL != "https://download/"+testUser+"/"+id {
 		t.Errorf("photo = %+v", out)
+	}
+}
+
+func TestGetPhoto_Location(t *testing.T) {
+	id := uuid.NewString()
+	photo := readyPhoto(id, 200)
+	photo.Location = &geo.Location{
+		Status: geo.StatusOK, Continent: "NA", Country: "US", CountryName: "United States of America",
+		NECountry: "USA", Subdivision: "US-OR", SubdivisionName: "Oregon", NESubdivision: "USA-3525",
+		County: "41051", CountyName: "Multnomah", DistanceKm: 0.4,
+		Source: "naturalearth-v5.1.2", Version: 1, GeocodedAt: 1700000000,
+	}
+	resp := newTestServer(&fakePhotos{got: &photo}, &fakeStorage{}).Handle(context.Background(), request("GET", "/v1/photos/"+id, ""))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, resp.Body)
+	}
+
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"status":"ok","continent":"NA","country":"US","country_name":"United States of America",` +
+		`"ne_country":"USA","subdivision":"US-OR","subdivision_name":"Oregon","ne_subdivision":"USA-3525",` +
+		`"county":"41051","county_name":"Multnomah","distance_km":0.4}`
+	if got := string(body["location"]); got != want {
+		t.Errorf("location =\n  %s\nwant\n  %s", got, want)
+	}
+}
+
+func TestGetPhoto_NoLocationIsOmitted(t *testing.T) {
+	id := uuid.NewString()
+	photo := readyPhoto(id, 200)
+	resp := newTestServer(&fakePhotos{got: &photo}, &fakeStorage{}).Handle(context.Background(), request("GET", "/v1/photos/"+id, ""))
+	if strings.Contains(resp.Body, `"location"`) {
+		t.Errorf("body %s has a location, want none", resp.Body)
 	}
 }
 

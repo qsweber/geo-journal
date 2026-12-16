@@ -4,19 +4,23 @@
 
 The backend for [geo-journal-web](https://github.com/qsweber/geo-journal-web), which serves it at
 `https://geojournal.quinnweber.com/api/v1/...` (dev: `https://geojournal-dev.quinnweber.com/api/v1/...`).
-See [API.md](./API.md) for the endpoints and [docs/photo-uploads.md](docs/photo-uploads.md) for how
-an upload moves through the system.
+See [API.md](./API.md) for the endpoints, [docs/photo-uploads.md](docs/photo-uploads.md) for how
+an upload moves through the system, and [docs/photo-locations.md](docs/photo-locations.md) for how
+photos are placed in countries, states and counties.
 
 The layout follows [go-template](https://github.com/qsweber/go-template):
 
 - `cmd/apigateway`: the API Lambda (HTTP API, payload format 2.0)
 - `cmd/postconfirmation`: the Cognito post-confirmation trigger, which creates each new user's `USER` record
-- `cmd/s3upload`: notified by the upload bucket when an object is created; marks the photo `READY`
+- `cmd/s3upload`: notified by the upload bucket when an object is created; marks the photo `READY` and sets its location
 - `cmd/dynamostream`: consumes the records table's stream; deletes the S3 object of every removed photo
 - `cmd/api`: a local HTTP server for development
+- `cmd/backfilllocations`: sets the location of ready photos that have none or an outdated one; run by hand
+- `cmd/geodata`: builds the embedded boundary data from Natural Earth (`make geodata`)
 - `internal/server`: routing, authentication and the API handlers
 - `internal/repositories`: DynamoDB access for the single `geo-journal-{stage}-records` table
 - `internal/clients`: S3 presigning and deletes
+- `internal/geo`: finds the country, state or province, and US county of a point, from embedded Natural Earth boundaries
 - `cdk`: AWS CDK (Go) infrastructure
 
 ## Data model
@@ -26,7 +30,7 @@ Everything lives in one DynamoDB table, keyed by `pk` and `sk`:
 | Entity | `pk`         | `sk`              | Attributes                                                                                      |
 |--------|--------------|-------------------|-------------------------------------------------------------------------------------------------|
 | User   | `USER#<sub>` | `USER`            | `id`, `created_at`                                                                              |
-| Photo  | `USER#<sub>` | `PHOTO#<photoId>` | `id`, `user_id`, `name`, `latitude`, `longitude`, `taken_at`, `s3_key`, `status`, `created_at`, `ttl` |
+| Photo  | `USER#<sub>` | `PHOTO#<photoId>` | `id`, `user_id`, `name`, `latitude`, `longitude`, `taken_at`, `s3_key`, `status`, `created_at`, `ttl`, `location` |
 
 `<sub>` is the user's Cognito `sub`. A photo's bytes live in the upload bucket at
 `<sub>/<photoId>`. The S3 object holds no metadata; the photo record is the only source of truth

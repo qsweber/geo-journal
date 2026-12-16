@@ -7,9 +7,45 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/qsweber/geo-journal/internal/geo"
 )
+
+var testLocation = geo.Location{
+	Status:      geo.StatusOK,
+	Continent:   "NA",
+	Country:     "US",
+	Subdivision: "US-OR",
+	Source:      "test",
+	Version:     1,
+	GeocodedAt:  1714000000,
+}
+
+// assertLocationValue checks that the update sets :location to testLocation.
+func assertLocationValue(t *testing.T, input *dynamodb.UpdateItemInput) {
+	t.Helper()
+	if got := aws.ToString(input.ConditionExpression); got != "attribute_exists(pk)" {
+		t.Errorf("ConditionExpression = %q, want attribute_exists(pk)", got)
+	}
+	if got := input.ExpressionAttributeNames["#location"]; got != "location" {
+		t.Errorf("#location = %q, want location", got)
+	}
+	location, ok := input.ExpressionAttributeValues[":location"].(*types.AttributeValueMemberM)
+	if !ok {
+		t.Fatalf(":location is %T, want a map", input.ExpressionAttributeValues[":location"])
+	}
+	if got := stringValue(t, location.Value, "subdivision"); got != "US-OR" {
+		t.Errorf("location.subdivision = %q, want US-OR", got)
+	}
+	if got := numberValue(t, location.Value, "version"); got != "1" {
+		t.Errorf("location.version = %q, want 1", got)
+	}
+	if _, ok := location.Value["county"]; ok {
+		t.Error("location has an empty county; empty fields should be left out")
+	}
+}
 
 func assertPhotoKey(t *testing.T, key map[string]types.AttributeValue, userID, photoID string) {
 	t.Helper()
@@ -163,29 +199,27 @@ func TestMarkPhotoReady(t *testing.T) {
 	client := &fakeDynamoDB{}
 	repo := NewPhotosRepository(testTable, client)
 
-	found, err := repo.MarkPhotoReady(context.Background(), "user-1", "photo-1")
+	found, err := repo.MarkPhotoReady(context.Background(), "user-1", "photo-1", testLocation)
 	if err != nil || !found {
 		t.Fatalf("MarkPhotoReady = %v, %v; want true, nil", found, err)
 	}
 
 	input := client.updateInput
 	assertPhotoKey(t, input.Key, "user-1", "photo-1")
-	if got := aws.ToString(input.UpdateExpression); got != "SET #status = :ready REMOVE #ttl" {
+	if got := aws.ToString(input.UpdateExpression); got != "SET #status = :ready, #location = :location REMOVE #ttl" {
 		t.Errorf("UpdateExpression = %q", got)
 	}
 	if got := stringValue(t, input.ExpressionAttributeValues, ":ready"); got != "READY" {
 		t.Errorf(":ready = %q, want READY", got)
 	}
 	// Confirming an upload must never create a photo the API didn't.
-	if got := aws.ToString(input.ConditionExpression); got != "attribute_exists(pk)" {
-		t.Errorf("ConditionExpression = %q, want attribute_exists(pk)", got)
-	}
+	assertLocationValue(t, input)
 }
 
 func TestMarkPhotoReady_NotFound(t *testing.T) {
 	repo := NewPhotosRepository(testTable, &fakeDynamoDB{updateErr: &types.ConditionalCheckFailedException{}})
 
-	found, err := repo.MarkPhotoReady(context.Background(), "user-1", "missing")
+	found, err := repo.MarkPhotoReady(context.Background(), "user-1", "missing", testLocation)
 	if err != nil || found {
 		t.Errorf("MarkPhotoReady = %v, %v; want false, nil", found, err)
 	}
@@ -195,7 +229,7 @@ func TestMarkPhotoReady_PropagatesErrors(t *testing.T) {
 	wantErr := errors.New("boom")
 	repo := NewPhotosRepository(testTable, &fakeDynamoDB{updateErr: wantErr})
 
-	if _, err := repo.MarkPhotoReady(context.Background(), "u", "p"); !errors.Is(err, wantErr) {
+	if _, err := repo.MarkPhotoReady(context.Background(), "u", "p", testLocation); !errors.Is(err, wantErr) {
 		t.Errorf("error = %v, want %v", err, wantErr)
 	}
 }
@@ -272,5 +306,96 @@ func TestDeletePhoto_NotFound(t *testing.T) {
 	found, err := repo.DeletePhoto(context.Background(), "user-1", "missing")
 	if err != nil || found {
 		t.Errorf("DeletePhoto = %v, %v; want false, nil", found, err)
+	}
+}
+
+func TestSetPhotoLocation(t *testing.T) {
+	client := &fakeDynamoDB{}
+	repo := NewPhotosRepository(testTable, client)
+
+	found, err := repo.SetPhotoLocation(context.Background(), "user-1", "photo-1", testLocation)
+	if err != nil || !found {
+		t.Fatalf("SetPhotoLocation = %v, %v; want true, nil", found, err)
+	}
+
+	input := client.updateInput
+	assertPhotoKey(t, input.Key, "user-1", "photo-1")
+	if got := aws.ToString(input.UpdateExpression); got != "SET #location = :location" {
+		t.Errorf("UpdateExpression = %q", got)
+	}
+	assertLocationValue(t, input)
+}
+
+func TestSetPhotoLocation_NotFound(t *testing.T) {
+	repo := NewPhotosRepository(testTable, &fakeDynamoDB{updateErr: &types.ConditionalCheckFailedException{}})
+
+	found, err := repo.SetPhotoLocation(context.Background(), "user-1", "missing", testLocation)
+	if err != nil || found {
+		t.Errorf("SetPhotoLocation = %v, %v; want false, nil", found, err)
+	}
+}
+
+func TestGetPhoto_ReadsLocation(t *testing.T) {
+	item := photoItem("user-1", "photo-1")
+	location, err := attributevalue.Marshal(testLocation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item["location"] = location
+	repo := NewPhotosRepository(testTable, &fakeDynamoDB{getOutput: &dynamodb.GetItemOutput{Item: item}})
+
+	photo, err := repo.GetPhoto(context.Background(), "user-1", "photo-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if photo.Location == nil || *photo.Location != testLocation {
+		t.Errorf("Location = %+v, want %+v", photo.Location, testLocation)
+	}
+}
+
+func TestScanPhotos_FollowsPages(t *testing.T) {
+	lastKey := map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: "USER#user-1"}}
+	client := &fakeDynamoDB{scanOutputs: []*dynamodb.ScanOutput{
+		{Items: []map[string]types.AttributeValue{photoItem("user-1", "photo-1")}, LastEvaluatedKey: lastKey},
+		{Items: nil, LastEvaluatedKey: lastKey}, // a page the filter emptied
+		{Items: []map[string]types.AttributeValue{photoItem("user-2", "photo-2")}},
+	}}
+	repo := NewPhotosRepository(testTable, client)
+
+	var visited []string
+	err := repo.ScanPhotos(context.Background(), func(page []Photo) error {
+		for _, photo := range page {
+			visited = append(visited, photo.UserID+"/"+photo.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(visited) != 2 || visited[0] != "user-1/photo-1" || visited[1] != "user-2/photo-2" {
+		t.Errorf("visited %v", visited)
+	}
+	if len(client.scanInputs) != 3 || client.scanInputs[1].ExclusiveStartKey == nil {
+		t.Fatalf("scans = %d, want 3 following LastEvaluatedKey", len(client.scanInputs))
+	}
+	if got := aws.ToString(client.scanInputs[0].FilterExpression); got != "begins_with(#sk, :photo)" {
+		t.Errorf("FilterExpression = %q", got)
+	}
+}
+
+func TestScanPhotos_StopsOnVisitError(t *testing.T) {
+	wantErr := errors.New("stop")
+	client := &fakeDynamoDB{scanOutputs: []*dynamodb.ScanOutput{
+		{Items: []map[string]types.AttributeValue{photoItem("user-1", "photo-1")}, LastEvaluatedKey: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: "x"},
+		}},
+	}}
+	repo := NewPhotosRepository(testTable, client)
+
+	if err := repo.ScanPhotos(context.Background(), func([]Photo) error { return wantErr }); !errors.Is(err, wantErr) {
+		t.Errorf("error = %v, want %v", err, wantErr)
+	}
+	if len(client.scanInputs) != 1 {
+		t.Errorf("scans = %d, want 1", len(client.scanInputs))
 	}
 }
