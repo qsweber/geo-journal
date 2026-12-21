@@ -26,6 +26,20 @@ func uploadBucketName(projectStackName string) string {
 func createUploadBucketResources(scope constructs.Construct, projectStackName string, cfg EnvConfig, uploadResources *S3UploadResources) *S3Resources {
 	bucket := awss3.NewCfnBucket(scope, jsii.String("UploadBucket"), &awss3.CfnBucketProps{
 		BucketName: jsii.String(uploadBucketName(projectStackName)),
+		// Browsers POST photos straight to the bucket with the presigned form from
+		// POST /v1/photos. A multipart form POST needs no preflight, so S3 stores the file
+		// either way, but without this rule the browser can't read S3's response and reports
+		// the upload as failed. Downloads need no rule: <img> doesn't check CORS.
+		CorsConfiguration: &awss3.CfnBucket_CorsConfigurationProperty{
+			CorsRules: []interface{}{
+				&awss3.CfnBucket_CorsRuleProperty{
+					AllowedMethods: jsii.Strings("POST"),
+					AllowedOrigins: jsii.Strings("https://" + cfg.SiteDomain),
+					AllowedHeaders: jsii.Strings("*"),
+					MaxAge:         jsii.Number(3600),
+				},
+			},
+		},
 		PublicAccessBlockConfiguration: &awss3.CfnBucket_PublicAccessBlockConfigurationProperty{
 			BlockPublicAcls:       jsii.Bool(true),
 			BlockPublicPolicy:     jsii.Bool(true),
