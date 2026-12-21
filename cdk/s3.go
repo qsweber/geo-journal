@@ -20,20 +20,10 @@ func uploadBucketName(projectStackName string) string {
 	return projectStackName + "-uploads"
 }
 
-// uploadOrigins are the origins browsers may upload photos to the bucket from.
-func uploadOrigins(cfg EnvConfig) []*string {
-	origins := []*string{jsii.String("https://" + cfg.SiteDomain)}
-	for _, origin := range cfg.ExtraUploadOrigins {
-		origins = append(origins, jsii.String(origin))
-	}
-	return origins
-}
-
 // createUploadBucketResources creates the bucket that holds photo bytes. It holds no
 // metadata: each object's DynamoDB record (pk USER#<sub>, sk PHOTO#<id>) points at it, by
 // its key <sub>/<id>. Every created object notifies the S3 upload Lambda.
 func createUploadBucketResources(scope constructs.Construct, projectStackName string, cfg EnvConfig, uploadResources *S3UploadResources) *S3Resources {
-	origins := uploadOrigins(cfg)
 	bucket := awss3.NewCfnBucket(scope, jsii.String("UploadBucket"), &awss3.CfnBucketProps{
 		BucketName: jsii.String(uploadBucketName(projectStackName)),
 		// Browsers POST photos straight to the bucket with the presigned form from
@@ -44,7 +34,7 @@ func createUploadBucketResources(scope constructs.Construct, projectStackName st
 			CorsRules: []interface{}{
 				&awss3.CfnBucket_CorsRuleProperty{
 					AllowedMethods: jsii.Strings("POST"),
-					AllowedOrigins: &origins,
+					AllowedOrigins: jsii.Strings("https://" + cfg.SiteDomain),
 					AllowedHeaders: jsii.Strings("*"),
 					MaxAge:         jsii.Number(3600),
 				},

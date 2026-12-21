@@ -113,8 +113,8 @@ The `cdk/` directory is a standalone Go module containing a CDK app with two sta
 - the records table (`geo-journal-{stage}-records`, retained if removed from the stack), with a
   TTL on `ttl` and a stream consumed by `geo-journal-{stage}-dynamodb-stream-function`;
 - the upload bucket (`geo-journal-{stage}-uploads`), which notifies
-  `geo-journal-{stage}-s3-upload-function` of every created object. Its CORS rule lets the site
-  (and, for dev, `http://localhost:3000`) POST uploads to it straight from the browser;
+  `geo-journal-{stage}-s3-upload-function` of every created object. Its CORS rule lets the site POST
+  uploads to it straight from the browser;
 - the Cognito user pool and app client geo-journal-web signs in with (retained if removed from the
   stack), with `geo-journal-{stage}-cognito-post-confirmation-function` as its post-confirmation
   trigger. Cognito sends verification email from `geojournal-no-reply@quinnweber.com`
